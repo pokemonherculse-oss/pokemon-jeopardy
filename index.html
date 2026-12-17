@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pokémon Jeopardy – Live Multiplayer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Global Top Bar (visible after login) -->
+  <header id="topbar" class="topbar hidden">
+    <div class="topbar-left">
+      <div class="brand-badge">
+        <span class="pokeball-icon" aria-hidden="true"></span>
+        <span>POKÉMON JEOPARDY</span>
+      </div>
+      <div class="room-pill">
+        <span id="topbar-room-name">Indigo Plateau</span>
+        <span class="room-code-tag" id="topbar-room-code">KANTO-01</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="connection-indicator" class="conn-dot online" title="Connected to Firebase">Live</span>
+      <div class="user-chip">
+        <span id="user-role-badge" class="role-badge">PLAYER</span>
+        <span id="user-display-name">Trainer</span>
+      </div>
+      <button id="btn-open-rooms" class="btn btn-secondary btn-sm admin-only hidden">Rooms</button>
+      <button id="btn-open-editor" class="btn btn-secondary btn-sm admin-only hidden">Edit Questions</button>
+      <button id="btn-logout" class="btn btn-ghost btn-sm">Sign Out</button>
+    </div>
+  </header>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- ===================== 1. LOGIN VIEW ===================== -->
+  <main id="view-login" class="view view-login">
+    <div class="login-card">
+      <div class="login-logo">
+        <span class="pokeball-icon large" aria-hidden="true"></span>
+        <h1>POKÉMON JEOPARDY</h1>
+        <p class="subtitle">Real-Time 8-Player Live Quiz Arena</p>
+      </div>
+      <form id="login-form" autocomplete="on">
+        <div class="form-group">
+          <label for="login-email">Trainer / Admin Email</label>
+          <input type="email" id="login-email" placeholder="player1@pokejeopardy.com" required />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <input type="password" id="login-password" placeholder="Enter your assigned password" required />
+        </div>
+        <p id="login-error" class="error-text hidden"></p>
+        <button type="submit" id="btn-login" class="btn btn-primary btn-block">Enter Arena</button>
+      </form>
+      <p class="login-note">Private match room. Only pre-approved player (8) and administrator (2) accounts may sign in.</p>
+    </div>
+  </main>
+
+  <!-- ===================== 2. LOBBY VIEW ===================== -->
+  <main id="view-lobby" class="view view-lobby hidden">
+    <div class="lobby-container">
+      <section class="lobby-header-card">
+        <div>
+          <span class="eyebrow">GAME LOBBY</span>
+          <h2 id="lobby-room-name">Indigo Plateau Championship</h2>
+          <p class="lobby-meta">Room Code: <strong id="lobby-room-code">KANTO-01</strong></p>
+        </div>
+        <div class="lobby-actions">
+          <button id="btn-toggle-ready" class="btn btn-primary player-only hidden">Mark Ready</button>
+          <button id="btn-start-game" class="btn btn-gold admin-only hidden">Start Game</button>
+        </div>
+      </section>
+
+      <div class="lobby-grid">
+        <section class="card">
+          <div class="card-header">
+            <h3>Players (<span id="lobby-player-count">0</span> / 8 Connected)</h3>
+            <span class="muted">Waiting for host to launch</span>
+          </div>
+          <div id="lobby-players-grid" class="lobby-slots-grid"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h3>Administrators (2 Slots)</h3>
+          </div>
+          <div id="lobby-admins-list" class="lobby-admins-list"></div>
+          <div class="lobby-rules-box">
+            <h4>Match Rules</h4>
+            <ul>
+              <li>5 Categories × 5 Values (100–500 pts).</li>
+              <li>Only administrators can open questions.</li>
+              <li>First valid buzz locks all other buzzers.</li>
+              <li>Correct: +Full Points. Incorrect: -Full Points &amp; rebounds to remaining players.</li>
+            </ul>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- ===================== 3. GAME VIEW ===================== -->
+  <main id="view-game" class="view view-game hidden">
+    <!-- Top Status & Admin Control Bar -->
+    <section id="game-status-bar" class="game-status-bar">
+      <div class="status-info">
+        <span id="game-phase-pill" class="phase-pill">SELECT A QUESTION</span>
+        <span id="game-progress-text" class="muted">0 / 25 Questions Played</span>
+      </div>
+      <div class="admin-global-controls admin-only hidden">
+        <button id="btn-back-lobby" class="btn btn-secondary btn-sm">Lobby</button>
+        <button id="btn-reset-game" class="btn btn-warning btn-sm">Reset Game</button>
+        <button id="btn-end-game" class="btn btn-danger btn-sm">End Game</button>
+      </div>
+    </section>
+
+    <!-- Main 3-Column Arena: 4 Players Left | 5x5 Board Center | 4 Players Right -->
+    <div class="arena-layout">
+      <aside id="players-left" class="players-column" aria-label="Players 1 to 4"></aside>
+
+      <section class="center-stage">
+        <!-- 5x5 Jeopardy Board -->
+        <div id="board-wrapper" class="board-wrapper">
+          <div id="jeopardy-board" class="jeopardy-board" role="grid" aria-label="Pokémon Jeopardy 5 by 5 Board"></div>
+        </div>
+
+        <!-- Active Question Stage -->
+        <div id="question-stage" class="question-stage hidden">
+          <div class="question-meta">
+            <span id="q-category-badge" class="q-badge">CATEGORY</span>
+            <span id="q-points-badge" class="q-points">100 PTS</span>
+            <span id="q-difficulty-badge" class="q-diff">Easy</span>
+          </div>
+
+          <div class="question-body">
+            <img id="q-image" class="q-image hidden" alt="Question clue visual" />
+            <p id="q-text" class="q-text"></p>
+            <p id="q-hint" class="q-hint hidden"></p>
+          </div>
+
+          <!-- Buzzer Banner -->
+          <div id="buzz-banner" class="buzz-banner">
+            <span id="buzz-status-text">Buzzers are OPEN!</span>
+          </div>
+
+          <!-- Answer Reveal Box -->
+          <div id="answer-reveal-box" class="answer-reveal-box hidden">
+            <span class="answer-label">CORRECT ANSWER</span>
+            <p id="q-answer-text" class="answer-text"></p>
+          </div>
+
+          <!-- Player Buzzer Controls -->
+          <div id="player-buzzer-area" class="player-buzzer-area player-only hidden">
+            <button id="btn-buzz" class="buzz-button" type="button">
+              <span class="buzz-main">BUZZ!</span>
+              <span class="buzz-sub">Press Spacebar or Tap</span>
+            </button>
+          </div>
+
+          <!-- Admin Question Controls -->
+          <div id="admin-question-controls" class="admin-question-controls admin-only hidden">
+            <div class="admin-answer-preview">
+              <strong>Admin Answer Key:</strong> <span id="admin-answer-key"></span>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="admin-target-player">Select Player to Judge (auto-selects first buzzer)</label>
+              <select id="admin-target-player">
+                <option value="">-- Choose a player --</option>
+              </select>
+            </div>
+
+            <div class="admin-btn-row">
+              <button id="btn-mark-correct" class="btn btn-success" disabled>Mark Correct (+)</button>
+              <button id="btn-mark-incorrect" class="btn btn-danger" disabled>Mark Incorrect (-)</button>
+              <button id="btn-toggle-hint" class="btn btn-secondary">Show Hint</button>
+              <button id="btn-reveal-answer" class="btn btn-gold">Reveal Answer</button>
+              <button id="btn-reset-question" class="btn btn-warning">Reset Question</button>
+              <button id="btn-close-question" class="btn btn-secondary">Close to Board</button>
+              <button id="btn-next-question" class="btn btn-primary">Next Question →</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside id="players-right" class="players-column" aria-label="Players 5 to 8"></aside>
+    </div>
+  </main>
+
+  <!-- ===================== 4. RESULTS VIEW ===================== -->
+  <main id="view-results" class="view view-results hidden">
+    <div class="results-container">
+      <div class="results-header">
+        <span class="eyebrow">FINAL STANDINGS</span>
+        <h2>Pokémon Jeopardy Champions</h2>
+      </div>
+      <div id="results-podium" class="podium-grid"></div>
+      <div class="card results-table-card">
+        <table class="results-table">
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Trainer</th>
+              <th>Final Score</th>
+            </tr>
+          </thead>
+          <tbody id="results-table-body"></tbody>
+        </table>
+      </div>
+      <div class="results-actions admin-only hidden">
+        <button id="btn-play-again" class="btn btn-gold">Start Another Game</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- ===================== MODAL: QUESTION EDITOR (ADMIN) ===================== -->
+  <div id="modal-editor" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+    <div class="modal-content modal-lg">
+      <div class="modal-header">
+        <h3 id="editor-title">Question Bank Editor (25 Questions)</h3>
+        <button class="btn btn-ghost btn-sm" data-close-modal="modal-editor">✕</button>
+      </div>
+      <div class="editor-layout">
+        <div id="editor-list" class="editor-list"></div>
+        <form id="editor-form" class="editor-form">
+          <input type="hidden" id="edit-q-id" />
+          <div class="form-row">
+            <div class="form-group">
+              <label for="edit-category">Category</label>
+              <input type="text" id="edit-category" readonly />
+            </div>
+            <div class="form-group">
+              <label for="edit-points">Points</label>
+              <input type="number" id="edit-points" readonly />
+            </div>
+            <div class="form-group">
+              <label for="edit-difficulty">Difficulty</label>
+              <select id="edit-difficulty">
+                <option value="Easy">Easy</option>
+                <option value="Medium">Medium</option>
+                <option value="Hard">Hard</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="edit-question">Question</label>
+            <textarea id="edit-question" rows="3" required></textarea>
+          </div>
+          <div class="form-group">
+            <label for="edit-answer">Correct Answer</label>
+            <input type="text" id="edit-answer" required />
+          </div>
+          <div class="form-group">
+            <label for="edit-hint">Optional Hint</label>
+            <input type="text" id="edit-hint" placeholder="Optional clue for players" />
+          </div>
+          <div class="form-group">
+            <label for="edit-image">Optional Image URL</label>
+            <input type="url" id="edit-image" placeholder="https://..." />
+          </div>
+          <div class="modal-footer">
+            <button type="submit" class="btn btn-primary">Save Question</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== MODAL: ROOM MANAGER (ADMIN) ===================== -->
+  <div id="modal-rooms" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="rooms-title">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="rooms-title">Manage Game Rooms</h3>
+        <button class="btn btn-ghost btn-sm" data-close-modal="modal-rooms">✕</button>
+      </div>
+      <form id="create-room-form" class="room-create-form">
+        <div class="form-row">
+          <div class="form-group">
+            <label for="new-room-name">Room Name</label>
+            <input type="text" id="new-room-name" placeholder="Johto League Finals" required />
+          </div>
+          <div class="form-group">
+            <label for="new-room-code">Room Code</label>
+            <input type="text" id="new-room-code" placeholder="JOHTO-02" pattern="[A-Za-z0-9_-]{3,20}" required />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Create &amp; Switch Room</button>
+      </form>
+      <div class="room-list-section">
+        <h4>Existing Rooms</h4>
+        <div id="rooms-list" class="rooms-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
