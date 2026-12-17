@@ -2,7 +2,7 @@ export const CATEGORIES = [
   "Pokédex Entries",
   "Pokémon Lore",
   "Pokémon Anime",
-  "Pokémon GO",
+  "Pokémon GOH",
   "Pokémon Games"
 ];
 
@@ -15,37 +15,37 @@ export function createInitialBoard() {
       {
         points: 100,
         difficulty: "Easy",
-        question: "Which Kanto starter's tail flame is said to indicate its life force, burning brightly when healthy and weakly when ill?",
-        answer: "Charmander",
-        hint: "It is a Fire-type lizard Pokémon (#0004)."
+        question: "Which Pokémon's Pokédex entry claims that it was formed from the spirits of children who died while lost in the mountains?",
+        answer: "Phantump",
+        hint: "It is a Ghost/Grass-type tree stump Pokémon."
       },
       {
         points: 200,
         difficulty: "Easy",
-        question: "Which Generation I Psychic-type Pokémon is described in Pokédex entries as having an IQ of roughly 5,000 and remembering everything it has ever experienced?",
-        answer: "Alakazam",
-        hint: "It holds two spoons and evolves from Kadabra."
+        question: "Which Pokémon is said to steal the life force of children who wander into forests?",
+        answer: "Litwick",
+        hint: "It pretends to be a guiding light with its candle flame."
       },
       {
         points: 300,
         difficulty: "Medium",
-        question: "Which Ground-type Pokémon wears the skull of its deceased mother as a helmet, causing its cries to echo mournfully inside?",
-        answer: "Cubone",
-        hint: "It evolves into Marowak."
+        question: "Which Pokémon's Pokédex entry claims that it once swallowed a child who mistook it for a Pokémon?",
+        answer: "Palossand",
+        hint: "A Ghost/Ground-type sandcastle Pokémon from Alola."
       },
       {
         points: 400,
         difficulty: "Medium",
-        question: "Which Johto Fire/Rock Pokémon's Pokédex entry famously states its body temperature is about 18,000°F (10,000°C), hotter than the surface of the Sun?",
-        answer: "Magcargo",
-        hint: "It is the evolved form of Slugma."
+        question: "Which Pokémon is said to have a flame that burns the souls of those it touches?",
+        answer: "Chandelure",
+        hint: "The final evolution of Litwick."
       },
       {
         points: 500,
         difficulty: "Hard",
-        question: "Which Hoenn Bug/Ghost Pokémon's Pokédex entry warns that anyone who peeks into the crack on its back will have their spirit stolen?",
-        answer: "Shedinja",
-        hint: "It appears in an empty party slot when Nincada evolves."
+        question: "Which Pokémon's Pokédex entry says that looking into its eyes can steal your spirit?",
+        answer: "Sableye",
+        hint: "A Dark/Ghost-type Pokémon with gem-like eyes."
       }
     ],
     // 1: Pokémon Lore
@@ -53,37 +53,37 @@ export function createInitialBoard() {
       {
         points: 100,
         difficulty: "Easy",
-        question: "Which Mythical Pokémon is known in Sinnoh mythology as 'The Original One,' said to have shaped the universe with its thousand arms?",
+        question: "According to Pokémon mythology, which Pokémon hatched from an egg before the universe existed?",
         answer: "Arceus",
-        hint: "It can change its type using elemental Plates."
+        hint: "Known as 'The Original One' in Sinnoh."
       },
       {
         points: 200,
         difficulty: "Easy",
-        question: "In Johto lore, which Legendary Pokémon resurrected the three Pokémon that perished in the Brass Tower fire, creating Raikou, Entei, and Suicune?",
-        answer: "Ho-Oh",
-        hint: "It is the box mascot of Pokémon Gold and HeartGold."
+        question: "Which Legendary Pokémon was split into Reshiram, Zekrom and Kyurem?",
+        answer: "The Original Dragon",
+        hint: "It split when twin heroes fought over truth and ideals."
       },
       {
         points: 300,
         difficulty: "Medium",
-        question: "In Kalos history, which ancient king built the Ultimate Weapon 3,000 years ago to revive his beloved Floette?",
-        answer: "AZ",
-        hint: "His name consists of the first and last letters of the English alphabet."
+        question: "What are the names of the three Pokémon that guard the Tree of Life in the movie Volcanion and the Mechanical Marvel?",
+        answer: "Regirock, Regice, and Registeel",
+        hint: "The Hoenn Legendary Titans."
       },
       {
         points: 400,
         difficulty: "Medium",
-        question: "Which Legendary trio from Sinnoh mythology represents Knowledge, Emotion, and Willpower?",
-        answer: "The Lake Guardians (Uxie, Mesprit, and Azelf)",
-        hint: "They reside in Lakes Acuity, Verity, and Valor."
+        question: "Which Pokémon is believed to have created the Lake Guardians?",
+        answer: "Arceus",
+        hint: "It created Uxie, Mesprit, and Azelf to give spirit to the world."
       },
       {
         points: 500,
         difficulty: "Hard",
-        question: "In Unova mythology, Reshiram, Zekrom, and Kyurem were once a single unified Pokémon referred to by what title?",
-        answer: "The Original Dragon",
-        hint: "It split when twin heroes argued over truth and ideals."
+        question: "What is the name of the ancient civilization associated with the Regi Pokémon and the sealed chambers in Hoenn?",
+        answer: "The Ancient People of Hoenn",
+        hint: "They wrote their warnings in Braille inside the Sealed Chamber."
       }
     ],
     // 2: Pokémon Anime
@@ -91,75 +91,75 @@ export function createInitialBoard() {
       {
         points: 100,
         difficulty: "Easy",
-        question: "What was the very first Pokémon Ash Ketchum ever officially caught in the wild?",
-        answer: "Caterpie",
-        hint: "Misty was terrified of it in Viridian Forest."
+        question: "What was the name of the tournament where Ash finally defeated Leon?",
+        answer: "World Coronation Series (Masters Eight Tournament)",
+        hint: "The global championship featured in Pokémon Journeys."
       },
       {
         points: 200,
         difficulty: "Easy",
-        question: "Which Pokémon from Team Rocket taught itself to speak human language to impress a female Pokémon named Meowzie?",
-        answer: "Meowth",
-        hint: "It is the Scratch Cat Pokémon."
+        question: "Which Pokémon did Tobias use to defeat Ash's Sceptile in the Sinnoh League?",
+        answer: "Latios",
+        hint: "It was sent out right after Sceptile defeated Darkrai."
       },
       {
         points: 300,
         difficulty: "Medium",
-        question: "In the Alola anime series, Ash won his first official regional Pokémon League conference. What was the name of that tournament?",
-        answer: "The Manalo Conference (Alola League)",
-        hint: "He defeated Gladion in the finals."
+        question: "What was the name of the organization that tried to control the Legendary Pokémon Necrozma?",
+        answer: "Team Rocket (Matori Matrix)",
+        hint: "An elite unit led by Giovanni's secretary."
       },
       {
         points: 400,
         difficulty: "Medium",
-        question: "In the Kanto episode 'Bye Bye Butterfree,' which Pokémon did Ash release so it could migrate across the sea with its pink mate?",
-        answer: "Butterfree",
-        hint: "It evolved from Ash's Metapod."
+        question: "Which of Ash's Pokémon defeated Drake's Dragonite in the Orange League?",
+        answer: "Pikachu",
+        hint: "It landed a Thunder attack while riding on Dragonite's head."
       },
       {
         points: 500,
         difficulty: "Hard",
-        question: "In the Masters Eight Tournament finals of Pokémon Journeys, which undefeated Champion did Ash defeat to become the Monarch?",
-        answer: "Leon",
-        hint: "He is the Champion of the Galar region."
+        question: "What was the name of the island where Ash's Lycanroc completed its evolution?",
+        answer: "Akala Island",
+        hint: "It evolved into Dusk Form at the Ruins of Life."
       }
     ],
-    // 3: Pokémon GO
+    // 3: Pokémon GOH
     [
       {
         points: 100,
         difficulty: "Easy",
-        question: "What are the names of the three teams trainers can choose from upon reaching Level 5 in Pokémon GO?",
-        answer: "Team Instinct, Team Mystic, and Team Valor",
-        hint: "Their mascots are Zapdos, Articuno, and Moltres."
+        question: "Which Legendary Pokémon did Goh encounter at the beginning of his journey alongside Ash?",
+        answer: "Lugia",
+        hint: "They rode on its back in Vermilion City."
       },
       {
         points: 200,
         difficulty: "Easy",
-        question: "Which Pokémon Professor guides trainers in Pokémon GO and rewards Candy when you transfer Pokémon to him?",
-        answer: "Professor Willow",
-        hint: "Named after a tree with drooping branches."
+        question: "Which Pokémon did Goh catch after participating in the Bug-Catching Contest?",
+        answer: "Pinsir",
+        hint: "A Bug-type Pokémon with large pincers."
       },
       {
         points: 300,
         difficulty: "Medium",
-        question: "Which Steel-type Mythical Pokémon can be encountered in Pokémon GO by opening a Mystery Box obtained via Pokémon HOME or Pokémon: Let's Go?",
-        answer: "Meltan",
-        hint: "It evolves into Melmetal using 400 Candy."
+        question: "What is the name of Goh's fully evolved Sobble?",
+        answer: "Inteleon",
+        hint: "The Secret Agent Pokémon."
       },
       {
         points: 400,
         difficulty: "Medium",
-        question: "What is the name of the recurring monthly Pokémon GO event featuring one spotlight Pokémon with boosted Shiny odds and an exclusive move?",
-        answer: "Community Day",
-        hint: "It usually runs for three hours on a weekend."
+        question: "Which Pokémon did Goh use to battle Mewtwo alongside Ash?",
+        answer: "Cinderace",
+        hint: "Goh's first partner Pokémon from Galar."
       },
       {
         points: 500,
         difficulty: "Hard",
-        question: "In Pokémon GO, what nickname must you give an Eevee to guarantee its one-time evolution into Umbreon?",
-        answer: "Tamao",
-        hint: "Named after one of the Kimono Girls from Johto."
+        question: "Which Pokémon did Goh catch in the Crown Tundra after encountering it with Gary?",
+        answer: "Regieleki",
+        hint: "An Electric-type Legendary Titan (Gary caught Regidrago)."
       }
     ],
     // 4: Pokémon Games
