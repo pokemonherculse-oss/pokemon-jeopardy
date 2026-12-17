@@ -26,6 +26,8 @@ const state = {
   room: null,
   roomsIndex: {},
   lastBuzzWinnerUid: null,
+  timerInterval: null,
+  serverTimeOffset: 0,
   unsubscribers: []
 };
 
@@ -72,6 +74,7 @@ function showView(name) {
 }
 
 function clearListeners() {
+  stopBuzzTimer();
   state.unsubscribers.forEach((unsub) => {
     try { unsub(); } catch {}
   });
@@ -162,6 +165,11 @@ function watchConnectionState() {
     }
   });
   state.unsubscribers.push(unsub);
+
+  const unsubOffset = onValue(ref(db, ".info/serverTimeOffset"), (snap) => {
+    state.serverTimeOffset = Number(snap.val()) || 0;
+  });
+  state.unsubscribers.push(unsubOffset);
 }
 
 // ===================== ROOM & PRESENCE SYNC =====================
@@ -279,12 +287,14 @@ function renderCurrentView() {
   $("topbar-room-code").textContent = room.meta?.code || state.activeRoomId;
 
   if (room.status === "lobby") {
+    stopBuzzTimer();
     showView("lobby");
     renderLobby();
   } else if (room.status === "playing") {
     showView("game");
     renderGame();
   } else if (room.status === "finished") {
+    stopBuzzTimer();
     showView("results");
     renderResults();
   }
@@ -406,6 +416,10 @@ function renderGame() {
   const aq = room.activeQuestion || { questionId: null, status: "idle" };
   const players = getOrderedPlayers();
 
+  if (isAdmin() && $("admin-timer-input") && document.activeElement !== $("admin-timer-input")) {
+    $("admin-timer-input").value = Number(room.timerSeconds) || 15;
+  }
+
   const usedCount = Object.values(board).filter((q) => q.used).length;
   $("game-progress-text").textContent = `${usedCount} / 25 Questions Played`;
 
@@ -424,6 +438,7 @@ function renderGame() {
   renderPlayerColumn($("players-right"), players.slice(4, 8), aq);
 
   if (!aq.questionId) {
+    stopBuzzTimer();
     $("board-wrapper").classList.remove("hidden");
     $("question-stage").classList.add("hidden");
     renderBoard(board);
@@ -618,6 +633,8 @@ function renderQuestionStage(q, aq) {
     $("btn-toggle-hint").textContent = aq.showHint ? "Hide Hint" : "Show Hint";
     $("btn-toggle-hint").disabled = !q.hint;
   }
+
+  syncBuzzTimer(aq);
 }
 
 // ===================== ATOMIC BUZZER TRANSACTION =====================
@@ -1061,3 +1078,57 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+// ===================== CUSTOM BUZZ TIMER =====================
+function stopBuzzTimer() {
+  if (state.timerInterval) {
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+  }
+  const el = $("buzz-timer");
+  if (el) {
+    el.classList.add("hidden");
+    el.classList.remove("expired");
+  }
+}
+
+function syncBuzzTimer(aq) {
+  const el = $("buzz-timer");
+  if (!el) return;
+  if (!aq?.questionId || !aq?.buzzWinner?.buzzedAt || aq.revealedAnswer) {
+    stopBuzzTimer();
+    return;
+  }
+
+  const totalSec = Math.max(1, Number(state.room?.timerSeconds) || 15);
+  const startedAt = Number(aq.buzzWinner.buzzedAt);
+
+  const tick = () => {
+    const now = Date.now() + state.serverTimeOffset;
+    const remaining = Math.max(0, totalSec - Math.max(0, (now - startedAt) / 1000));
+    el.classList.remove("hidden");
+    if (remaining <= 0) {
+      el.textContent = "Time's up!";
+      el.classList.add("expired");
+      if (state.timerInterval) {
+        clearInterval(state.timerInterval);
+        state.timerInterval = null;
+      }
+    } else {
+      el.textContent = `${Math.ceil(remaining)}s`;
+      el.classList.remove("expired");
+    }
+  };
+
+  if (state.timerInterval) clearInterval(state.timerInterval);
+  state.timerInterval = setInterval(tick, 200);
+  tick();
+}
+
+$("btn-set-timer").addEventListener("click", async () => {
+  if (!isAdmin() || !state.activeRoomId) return;
+  const secs = Math.max(1, parseInt($("admin-timer-input").value, 10) || 15);
+  $("admin-timer-input").value = secs;
+  await set(ref(db, `rooms/${state.activeRoomId}/timerSeconds`), secs);
+  showToast(`Timer set to ${secs}s`);
+});
