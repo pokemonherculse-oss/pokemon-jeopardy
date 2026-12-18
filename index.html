@@ -28,9 +28,9 @@
         <span id="user-role-badge" class="role-badge">PLAYER</span>
         <span id="user-display-name">Trainer</span>
       </div>
-      <button id="btn-open-rooms" class="btn btn-secondary btn-sm admin-only hidden">Rooms</button>
-      <button id="btn-open-editor" class="btn btn-secondary btn-sm admin-only hidden">Edit Questions</button>
-      <button id="btn-logout" class="btn btn-ghost btn-sm">Sign Out</button>
+      <button type="button" id="btn-open-rooms" class="btn btn-secondary btn-sm admin-only hidden">Rooms</button>
+      <button type="button" id="btn-open-editor" class="btn btn-secondary btn-sm admin-only hidden">Edit Questions</button>
+      <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">Sign Out</button>
     </div>
   </header>
 
@@ -38,7 +38,7 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <!-- ===================== 1. LOGIN VIEW ===================== -->
-<main id="view-login" class="view view-login">
+  <main id="view-login" class="view view-login">
     <div class="login-card">
       <div class="login-logo">
         <span class="pokeball-icon large" aria-hidden="true"></span>
@@ -101,15 +101,15 @@
           <p class="lobby-meta">Room Code: <strong id="lobby-room-code">KANTO-01</strong></p>
         </div>
         <div class="lobby-actions">
-          <button id="btn-toggle-ready" class="btn btn-primary player-only hidden">Mark Ready</button>
-          <button id="btn-start-game" class="btn btn-gold admin-only hidden">Start Game</button>
+          <button type="button" id="btn-toggle-ready" class="btn btn-primary player-only hidden">Mark Ready</button>
+          <button type="button" id="btn-start-game" class="btn btn-gold admin-only hidden">Start Game</button>
         </div>
       </section>
 
       <div class="lobby-grid">
         <section class="card">
           <div class="card-header">
-            <h3>Players (<span id="lobby-player-count">0</span> / 8 Connected)</h3>
+            <h3>Players (<span id="lobby-player-count">0</span> / <span id="lobby-player-total">8</span> Connected)</h3>
             <span class="muted">Waiting for host to launch</span>
           </div>
           <div id="lobby-players-grid" class="lobby-slots-grid"></div>
@@ -143,17 +143,17 @@
         <span id="game-progress-text" class="muted">0 / 25 Questions Played</span>
       </div>
       <div class="admin-global-controls admin-only hidden">
-        <button id="btn-back-lobby" class="btn btn-secondary btn-sm">Lobby</button>
-        <button id="btn-reset-game" class="btn btn-warning btn-sm">Reset Game</button>
-        <button id="btn-end-game" class="btn btn-danger btn-sm">End Game</button>
+        <button type="button" id="btn-back-lobby" class="btn btn-secondary btn-sm">Lobby</button>
+        <button type="button" id="btn-reset-game" class="btn btn-warning btn-sm">Reset Game</button>
+        <button type="button" id="btn-end-game" class="btn btn-danger btn-sm">End Game</button>
         <input type="number" id="admin-timer-input" class="admin-timer-input" min="1" value="15" aria-label="Custom timer in seconds" />
-        <button id="btn-set-timer" class="btn btn-secondary btn-sm" type="button">Set Timer</button>
+        <button type="button" id="btn-set-timer" class="btn btn-secondary btn-sm">Set Timer</button>
       </div>
     </section>
 
-    <!-- Main 3-Column Arena: 4 Players Left | 5x5 Board Center | 4 Players Right -->
+    <!-- Main 3-Column Arena -->
     <div class="arena-layout">
-      <aside id="players-left" class="players-column" aria-label="Players 1 to 4"></aside>
+      <aside id="players-left" class="players-column" aria-label="Players Left"></aside>
 
       <section class="center-stage">
         <!-- 5x5 Jeopardy Board -->
@@ -178,9 +178,10 @@
           <!-- Buzzer Banner -->
           <div id="buzz-banner" class="buzz-banner">
             <span id="buzz-status-text">Buzzers are OPEN!</span>
-            <!-- Countdown Timer -->
-          <div id="buzz-timer" class="buzz-timer hidden"></div>
           </div>
+
+          <!-- Countdown Timer -->
+          <div id="buzz-timer" class="buzz-timer hidden"></div>
 
           <!-- Answer Reveal Box -->
           <div id="answer-reveal-box" class="answer-reveal-box hidden">
@@ -190,7 +191,7 @@
 
           <!-- Player Buzzer Controls -->
           <div id="player-buzzer-area" class="player-buzzer-area player-only hidden">
-            <button id="btn-buzz" class="buzz-button" type="button">
+            <button type="button" id="btn-buzz" class="buzz-button">
               <span class="buzz-main">BUZZ!</span>
               <span class="buzz-sub">Press Spacebar or Tap</span>
             </button>
@@ -210,58 +211,64 @@
             </div>
 
             <div class="admin-btn-row">
-              <button id="btn-mark-correct" class="btn btn-success" disabled>Mark Correct (+)</button>
-              <button id="btn-mark-incorrect" class="btn btn-danger" disabled>Mark Incorrect (-)</button>
-              <button id="btn-toggle-hint" class="btn btn-secondary">Show Hint</button>
-              <button id="btn-reveal-answer" class="btn btn-gold">Reveal Answer</button>
-              <button id="btn-reset-question" class="btn btn-warning">Reset Question</button>
-              <button id="btn-close-question" class="btn btn-secondary">Close to Board</button>
-              <button id="btn-next-question" class="btn btn-primary">Next Question →</button>
+              <button type="button" id="btn-mark-correct" class="btn btn-success" disabled>Mark Correct (+)</button>
+              <button type="button" id="btn-mark-incorrect" class="btn btn-danger" disabled>Mark Incorrect (-)</button>
+              <button type="button" id="btn-toggle-hint" class="btn btn-secondary">Show Hint</button>
+              <button type="button" id="btn-reveal-answer" class="btn btn-gold">Reveal Answer</button>
+              <button type="button" id="btn-reset-question" class="btn btn-warning">Reset Question</button>
+              <button type="button" id="btn-close-question" class="btn btn-ghost">Back to Board</button>
+              <button type="button" id="btn-next-question" class="btn btn-primary">Next Question</button>
             </div>
           </div>
         </div>
       </section>
 
-      <aside id="players-right" class="players-column" aria-label="Players 5 to 8"></aside>
+      <aside id="players-right" class="players-column" aria-label="Players Right"></aside>
     </div>
   </main>
 
   <!-- ===================== 4. RESULTS VIEW ===================== -->
   <main id="view-results" class="view view-results hidden">
     <div class="results-container">
-      <div class="results-header">
+      <div>
         <span class="eyebrow">FINAL STANDINGS</span>
-        <h2>Pokémon Jeopardy Champions</h2>
+        <h2>Match Complete!</h2>
       </div>
+
       <div id="results-podium" class="podium-grid"></div>
-      <div class="card results-table-card">
+
+      <section class="card">
+        <div class="card-header">
+          <h3>Full Leaderboard</h3>
+        </div>
         <table class="results-table">
           <thead>
             <tr>
               <th>Rank</th>
               <th>Trainer</th>
-              <th>Final Score</th>
+              <th>Score</th>
             </tr>
           </thead>
           <tbody id="results-table-body"></tbody>
         </table>
-      </div>
-      <div class="results-actions admin-only hidden">
-        <button id="btn-play-again" class="btn btn-gold">Start Another Game</button>
+      </section>
+
+      <div>
+        <button type="button" id="btn-play-again" class="btn btn-gold admin-only hidden">Play Again</button>
       </div>
     </div>
   </main>
 
-  <!-- ===================== MODAL: QUESTION EDITOR (ADMIN) ===================== -->
-  <div id="modal-editor" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+  <!-- ===================== QUESTION EDITOR MODAL ===================== -->
+  <div id="modal-editor" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-editor-title">
     <div class="modal-content modal-lg">
       <div class="modal-header">
-        <h3 id="editor-title">Question Bank Editor (25 Questions)</h3>
-        <button class="btn btn-ghost btn-sm" data-close-modal="modal-editor">✕</button>
+        <h3 id="modal-editor-title">Edit Questions</h3>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-editor">Close</button>
       </div>
       <div class="editor-layout">
         <div id="editor-list" class="editor-list"></div>
-        <form id="editor-form" class="editor-form">
+        <form id="editor-form">
           <input type="hidden" id="edit-q-id" />
           <div class="form-row">
             <div class="form-group">
@@ -270,7 +277,7 @@
             </div>
             <div class="form-group">
               <label for="edit-points">Points</label>
-              <input type="number" id="edit-points" readonly />
+              <input type="text" id="edit-points" readonly />
             </div>
             <div class="form-group">
               <label for="edit-difficulty">Difficulty</label>
@@ -278,6 +285,8 @@
                 <option value="Easy">Easy</option>
                 <option value="Medium">Medium</option>
                 <option value="Hard">Hard</option>
+                <option value="Expert">Expert</option>
+                <option value="Master">Master</option>
               </select>
             </div>
           </div>
@@ -286,49 +295,44 @@
             <textarea id="edit-question" rows="3" required></textarea>
           </div>
           <div class="form-group">
-            <label for="edit-answer">Correct Answer</label>
+            <label for="edit-answer">Answer</label>
             <input type="text" id="edit-answer" required />
           </div>
           <div class="form-group">
-            <label for="edit-hint">Optional Hint</label>
-            <input type="text" id="edit-hint" placeholder="Optional clue for players" />
+            <label for="edit-hint">Hint (optional)</label>
+            <input type="text" id="edit-hint" />
           </div>
           <div class="form-group">
-            <label for="edit-image">Optional Image URL</label>
+            <label for="edit-image">Image URL (optional)</label>
             <input type="url" id="edit-image" placeholder="https://..." />
           </div>
-          <div class="modal-footer">
-            <button type="submit" class="btn btn-primary">Save Question</button>
-          </div>
+          <button type="submit" class="btn btn-primary btn-block">Save Question</button>
         </form>
       </div>
     </div>
   </div>
 
-  <!-- ===================== MODAL: ROOM MANAGER (ADMIN) ===================== -->
-  <div id="modal-rooms" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="rooms-title">
+  <!-- ===================== ROOM MANAGER MODAL ===================== -->
+  <div id="modal-rooms" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-rooms-title">
     <div class="modal-content">
       <div class="modal-header">
-        <h3 id="rooms-title">Manage Game Rooms</h3>
-        <button class="btn btn-ghost btn-sm" data-close-modal="modal-rooms">✕</button>
+        <h3 id="modal-rooms-title">Manage Rooms</h3>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-rooms">Close</button>
       </div>
-      <form id="create-room-form" class="room-create-form">
+      <form id="create-room-form">
         <div class="form-row">
           <div class="form-group">
             <label for="new-room-name">Room Name</label>
-            <input type="text" id="new-room-name" placeholder="Johto League Finals" required />
+            <input type="text" id="new-room-name" placeholder="Johto League" required />
           </div>
           <div class="form-group">
             <label for="new-room-code">Room Code</label>
-            <input type="text" id="new-room-code" placeholder="JOHTO-02" pattern="[A-Za-z0-9_-]{3,20}" required />
+            <input type="text" id="new-room-code" placeholder="JOHTO-01" required />
           </div>
         </div>
-        <button type="submit" class="btn btn-primary btn-sm">Create &amp; Switch Room</button>
+        <button type="submit" class="btn btn-gold btn-block">Create &amp; Switch Room</button>
       </form>
-      <div class="room-list-section">
-        <h4>Existing Rooms</h4>
-        <div id="rooms-list" class="rooms-list"></div>
-      </div>
+      <div id="rooms-list" class="rooms-list"></div>
     </div>
   </div>
 
