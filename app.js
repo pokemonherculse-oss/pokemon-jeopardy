@@ -258,31 +258,6 @@ async function loadAuthenticatedUser(user) {
     await signOut(auth);
   }
 }
-  state.user = user;
-  try {
-    const userSnap = await get(ref(db, `users/${user.uid}`));
-    if (!userSnap.exists()) {
-      await signOut(auth);
-      const errEl = $("login-error");
-      errEl.textContent = "Account is not assigned a player or administrator role in the database.";
-      errEl.classList.remove("hidden");
-      showView("login");
-      return;
-    }
-
-    state.profile = userSnap.val();
-    applyRoleVisibility();
-    watchConnectionState();
-    await bootstrapRealtimeSync();
-  } catch (err) {
-    console.error("Profile fetch error:", err);
-    const errEl = $("login-error");
-    errEl.textContent = "Failed to load user profile. Check Firebase rules.";
-    errEl.classList.remove("hidden");
-    showToast("Failed to load user profile. Check Firebase rules.");
-    await signOut(auth);
-  }
-}
 
 onAuthStateChanged(auth, async (user) => {
   if (state.isRegistering) return;
