@@ -228,6 +228,38 @@ async function loadAuthenticatedUser(user) {
 
   state.user = user;
   try {
+    const userRef = ref(db, `users/${user.uid}`);
+    const userSnap = await get(userRef);
+
+    if (!userSnap.exists()) {
+      const rawName = (user.displayName || (user.email || "").split("@")[0] || "Trainer").trim();
+      const newProfile = {
+        email: (user.email || "").trim().toLowerCase(),
+        displayName: rawName.slice(0, 30) || "Trainer",
+        role: "player",
+        slot: Math.floor(Date.now() / 1000)
+      };
+      await set(userRef, newProfile);
+      state.profile = newProfile;
+      showToast(`Trainer profile created for ${newProfile.displayName}.`);
+    } else {
+      state.profile = userSnap.val();
+    }
+
+    applyRoleVisibility();
+    watchConnectionState();
+    await bootstrapRealtimeSync();
+  } catch (err) {
+    console.error("Profile fetch error:", err);
+    const errEl = $("login-error");
+    errEl.textContent = "Failed to load user profile. Check Firebase rules.";
+    errEl.classList.remove("hidden");
+    showToast("Failed to load user profile. Check Firebase rules.");
+    await signOut(auth);
+  }
+}
+  state.user = user;
+  try {
     const userSnap = await get(ref(db, `users/${user.uid}`));
     if (!userSnap.exists()) {
       await signOut(auth);
