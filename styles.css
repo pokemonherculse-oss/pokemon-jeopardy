@@ -313,6 +313,12 @@ h1, h2, h3, h4, .q-points, .tile-btn, .buzz-main {
   gap: 1rem;
   flex-wrap: wrap;
 }
+.lobby-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
 .lobby-grid {
   display: grid;
   grid-template-columns: 2fr 1fr;
@@ -411,7 +417,7 @@ h1, h2, h3, h4, .q-points, .tile-btn, .buzz-main {
   letter-spacing: 0.05em;
 }
 
-/* 3-Column Arena: 4 Left | 5x5 Center | 4 Right */
+/* 3-Column Arena */
 .arena-layout {
   display: grid;
   grid-template-columns: 235px minmax(0, 1fr) 235px;
