@@ -1,6 +1,7 @@
 import { auth, db } from "./firebase-config.js";
 import {
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   signOut,
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
@@ -28,6 +29,7 @@ const state = {
   lastBuzzWinnerUid: null,
   timerInterval: null,
   serverTimeOffset: 0,
+  isRegistering: false,
   unsubscribers: []
 };
 
@@ -96,10 +98,27 @@ function applyRoleVisibility() {
   $("user-display-name").textContent = state.profile?.displayName || "Trainer";
 }
 
-// ===================== AUTHENTICATION =====================
+// ===================== AUTHENTICATION & REGISTRATION =====================
+function switchAuthTab(mode) {
+  const isLogin = mode === "login";
+  $("tab-login")?.classList.toggle("active", isLogin);
+  $("tab-login")?.setAttribute("aria-selected", String(isLogin));
+  $("tab-register")?.classList.toggle("active", !isLogin);
+  $("tab-register")?.setAttribute("aria-selected", String(!isLogin));
+  $("login-form")?.classList.toggle("hidden", !isLogin);
+  $("register-form")?.classList.toggle("hidden", isLogin);
+  $("login-error")?.classList.add("hidden");
+  $("register-error")?.classList.add("hidden");
+}
+
+if ($("tab-login") && $("tab-register")) {
+  $("tab-login").addEventListener("click", () => switchAuthTab("login"));
+  $("tab-register").addEventListener("click", () => switchAuthTab("register"));
+}
+
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const email = $("login-email").value.trim();
+  const email = $("login-email").value.trim().toLowerCase();
   const password = $("login-password").value;
   const errEl = $("login-error");
   errEl.classList.add("hidden");
@@ -108,25 +127,101 @@ $("login-form").addEventListener("submit", async (e) => {
   try {
     await signInWithEmailAndPassword(auth, email, password);
   } catch (err) {
-    errEl.textContent = "Invalid credentials or unauthorized account.";
+    if (err.code === "auth/too-many-requests") {
+      errEl.textContent = "Too many failed attempts. Please wait a moment and try again.";
+    } else if (err.code === "auth/invalid-email") {
+      errEl.textContent = "Please enter a valid email address.";
+    } else {
+      errEl.textContent = "Invalid credentials or unauthorized account.";
+    }
     errEl.classList.remove("hidden");
   } finally {
     $("btn-login").disabled = false;
   }
 });
 
+if ($("register-form")) {
+  $("register-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const displayName = $("reg-name").value.trim();
+    const email = $("reg-email").value.trim().toLowerCase();
+    const password = $("reg-password").value;
+    const confirm = $("reg-confirm").value;
+    const errEl = $("register-error");
+    errEl.classList.add("hidden");
+
+    if (displayName.length < 1 || displayName.length > 30) {
+      errEl.textContent = "Trainer name must be between 1 and 30 characters.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    if (password.length < 6) {
+      errEl.textContent = "Password must be at least 6 characters.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    if (password !== confirm) {
+      errEl.textContent = "Passwords do not match.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    $("btn-register").disabled = true;
+    state.isRegistering = true;
+
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      await set(ref(db, `users/${cred.user.uid}`), {
+        email,
+        displayName,
+        role: "player",
+        slot: Math.floor(Date.now() / 1000)
+      });
+
+      state.isRegistering = false;
+      $("register-form").reset();
+      switchAuthTab("login");
+      await loadAuthenticatedUser(cred.user);
+      showToast(`Welcome, ${displayName}! Account created.`);
+    } catch (err) {
+      state.isRegistering = false;
+      console.error("Registration error:", err);
+
+      if (auth.currentUser) {
+        try { await signOut(auth); } catch {}
+        errEl.textContent = "Account created in Auth, but failed to save profile. Publish the updated Firebase rules.";
+      } else if (err.code === "auth/email-already-in-use") {
+        errEl.textContent = "An account with this email already exists. Try signing in instead.";
+      } else if (err.code === "auth/weak-password") {
+        errEl.textContent = "Password is too weak. Use at least 6 characters.";
+      } else if (err.code === "auth/invalid-email") {
+        errEl.textContent = "Please enter a valid email address.";
+      } else if (err.code === "auth/operation-not-allowed") {
+        errEl.textContent = "Email/Password sign-up is disabled in Firebase Authentication.";
+      } else {
+        errEl.textContent = "Could not create account. Please try again.";
+      }
+      errEl.classList.remove("hidden");
+    } finally {
+      $("btn-register").disabled = false;
+    }
+  });
+}
+
 $("btn-logout").addEventListener("click", async () => {
   await setPresenceOffline();
   clearListeners();
+  state.activeRoomId = null;
   await signOut(auth);
 });
 
-onAuthStateChanged(auth, async (user) => {
+async function loadAuthenticatedUser(user) {
   clearListeners();
   if (!user) {
     state.user = null;
     state.profile = null;
     state.room = null;
+    state.activeRoomId = null;
     showView("login");
     return;
   }
@@ -149,8 +244,17 @@ onAuthStateChanged(auth, async (user) => {
     await bootstrapRealtimeSync();
   } catch (err) {
     console.error("Profile fetch error:", err);
+    const errEl = $("login-error");
+    errEl.textContent = "Failed to load user profile. Check Firebase rules.";
+    errEl.classList.remove("hidden");
     showToast("Failed to load user profile. Check Firebase rules.");
+    await signOut(auth);
   }
+}
+
+onAuthStateChanged(auth, async (user) => {
+  if (state.isRegistering) return;
+  await loadAuthenticatedUser(user);
 });
 
 function watchConnectionState() {
@@ -232,7 +336,10 @@ function subscribeToRoom(roomId) {
     renderCurrentView();
   });
   state.unsubscribers.push(() => {
-    if (roomUnsub) roomUnsub();
+    if (roomUnsub) {
+      roomUnsub();
+      roomUnsub = null;
+    }
   });
 }
 
@@ -321,7 +428,7 @@ function getOrderedPlayers() {
     });
 
   list.sort((a, b) => a.slot - b.slot);
-  return list.slice(0, 8);
+  return list;
 }
 
 function getOrderedAdmins() {
@@ -353,6 +460,9 @@ function renderLobby() {
   const players = getOrderedPlayers();
   const onlineCount = players.filter((p) => p.online).length;
   $("lobby-player-count").textContent = onlineCount;
+  if ($("lobby-player-total")) {
+    $("lobby-player-total").textContent = Math.max(8, players.length);
+  }
 
   const grid = $("lobby-players-grid");
   grid.innerHTML = "";
@@ -434,8 +544,9 @@ function renderGame() {
     phasePill.textContent = "BUZZERS OPEN";
   }
 
-  renderPlayerColumn($("players-left"), players.slice(0, 4), aq);
-  renderPlayerColumn($("players-right"), players.slice(4, 8), aq);
+  const half = Math.ceil(players.length / 2);
+  renderPlayerColumn($("players-left"), players.slice(0, half), aq);
+  renderPlayerColumn($("players-right"), players.slice(half), aq);
 
   if (!aq.questionId) {
     stopBuzzTimer();
@@ -1125,10 +1236,12 @@ function syncBuzzTimer(aq) {
   tick();
 }
 
-$("btn-set-timer").addEventListener("click", async () => {
-  if (!isAdmin() || !state.activeRoomId) return;
-  const secs = Math.max(1, parseInt($("admin-timer-input").value, 10) || 15);
-  $("admin-timer-input").value = secs;
-  await set(ref(db, `rooms/${state.activeRoomId}/timerSeconds`), secs);
-  showToast(`Timer set to ${secs}s`);
-});
+if ($("btn-set-timer")) {
+  $("btn-set-timer").addEventListener("click", async () => {
+    if (!isAdmin() || !state.activeRoomId) return;
+    const secs = Math.max(1, parseInt($("admin-timer-input").value, 10) || 15);
+    $("admin-timer-input").value = secs;
+    await set(ref(db, `rooms/${state.activeRoomId}/timerSeconds`), secs);
+    showToast(`Timer set to ${secs}s`);
+  });
+}
