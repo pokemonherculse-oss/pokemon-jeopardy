@@ -18,23 +18,37 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
 import { CATEGORIES, POINT_VALUES, createInitialBoard } from "./questions-seed.js";
 
+const MAX_ROOM_PLAYERS = 8;
+
 // ===================== STATE =====================
 const state = {
   user: null,
   profile: null, // { displayName, role: 'admin'|'player', slot, email }
   allUsers: {},
   activeRoomId: null,
+  lastGlobalActiveRoomId: null,
   room: null,
   roomsIndex: {},
+  roomsLoadedOnce: false,
+  knownRoomIds: new Set(),
   lastBuzzWinnerUid: null,
   timerInterval: null,
   serverTimeOffset: 0,
   isRegistering: false,
+  creatingRoom: false,
+  presenceRef: null,
+  presenceRoomId: null,
+  wasSeatedInActiveRoom: false,
+  selectedEditorQId: "q_0_0",
   unsubscribers: []
 };
 
 // ===================== DOM REFERENCES =====================
 const $ = (id) => document.getElementById(id);
+const on = (id, event, handler) => {
+  const el = $(id);
+  if (el) el.addEventListener(event, handler);
+};
 
 const views = {
   login: $("view-login"),
@@ -43,7 +57,7 @@ const views = {
   results: $("view-results")
 };
 
-// ===================== AUDIO FEEDBACK (Web Audio API) =====================
+// ===================== HELPERS =====================
 function playTone(freq, duration = 0.16, type = "sine") {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -64,6 +78,7 @@ function playTone(freq, duration = 0.16, type = "sine") {
 
 function showToast(msg, duration = 2800) {
   const toast = $("toast");
+  if (!toast) return;
   toast.textContent = msg;
   toast.classList.remove("hidden");
   clearTimeout(showToast._t);
@@ -71,8 +86,10 @@ function showToast(msg, duration = 2800) {
 }
 
 function showView(name) {
-  Object.entries(views).forEach(([k, el]) => el.classList.toggle("hidden", k !== name));
-  $("topbar").classList.toggle("hidden", name === "login");
+  Object.entries(views).forEach(([k, el]) => {
+    if (el) el.classList.toggle("hidden", k !== name);
+  });
+  $("topbar")?.classList.toggle("hidden", name === "login");
 }
 
 function clearListeners() {
@@ -81,10 +98,38 @@ function clearListeners() {
     try { unsub(); } catch {}
   });
   state.unsubscribers = [];
+  roomUnsub = null;
 }
 
 function isAdmin() {
   return state.profile?.role === "admin";
+}
+
+function isSeatedInRoom(room = state.room, uid = state.user?.uid) {
+  if (!room || !uid) return false;
+  const entry = room.players?.[uid];
+  return Boolean(entry && typeof entry === "object" && entry.displayName);
+}
+
+function isKickedFromRoom(room = state.room, uid = state.user?.uid) {
+  if (!room || !uid) return false;
+  return Boolean(room.kicked?.[uid]);
+}
+
+function getValidRoomPlayerCount(room) {
+  const players = room?.players || {};
+  return Object.values(players).filter((p) => p && typeof p === "object" && p.displayName).length;
+}
+
+function getRoomCategories(room = state.room) {
+  const saved = room?.categories;
+  return [0, 1, 2, 3, 4].map((idx) => {
+    const val = saved?.[idx];
+    if (typeof val === "string" && val.trim()) return val.trim();
+    const fallbackQ = room?.board?.[`q_${idx}_0`];
+    if (fallbackQ?.category) return fallbackQ.category;
+    return CATEGORIES[idx] || `Category ${idx + 1}`;
+  });
 }
 
 function applyRoleVisibility() {
@@ -93,9 +138,42 @@ function applyRoleVisibility() {
   document.querySelectorAll(".player-only").forEach((el) => el.classList.toggle("hidden", admin));
 
   const badge = $("user-role-badge");
-  badge.textContent = admin ? "ADMIN" : "PLAYER";
-  badge.classList.toggle("admin", admin);
-  $("user-display-name").textContent = state.profile?.displayName || "Trainer";
+  if (badge) {
+    badge.textContent = admin ? "ADMIN" : "PLAYER";
+    badge.classList.toggle("admin", admin);
+  }
+  if ($("user-display-name")) {
+    $("user-display-name").textContent = state.profile?.displayName || "Trainer";
+  }
+}
+
+function showWaitingLobby(code = "—") {
+  stopBuzzTimer();
+  showView("lobby");
+  $("lobby-kicked-banner")?.classList.add("hidden");
+  if ($("lobby-room-name")) {
+    $("lobby-room-name").textContent = "Waiting for an admin to create a room...";
+  }
+  if ($("lobby-room-code")) $("lobby-room-code").textContent = code;
+  if ($("topbar-room-name")) $("topbar-room-name").textContent = "Pokémon Jeopardy";
+  if ($("topbar-room-code")) $("topbar-room-code").textContent = code;
+  if ($("lobby-player-count")) $("lobby-player-count").textContent = "0";
+  if ($("lobby-players-grid")) $("lobby-players-grid").innerHTML = "";
+  if ($("lobby-admins-list")) $("lobby-admins-list").innerHTML = "";
+  $("btn-join-room")?.classList.add("hidden");
+  $("btn-toggle-ready")?.classList.add("hidden");
+  $("btn-leave-room")?.classList.add("hidden");
+  renderPlayerRoomsList();
+}
+
+async function cancelActivePresenceDisconnect() {
+  if (state.presenceRef) {
+    try {
+      await onDisconnect(state.presenceRef).cancel();
+    } catch {}
+    state.presenceRef = null;
+    state.presenceRoomId = null;
+  }
 }
 
 // ===================== AUTHENTICATION & REGISTRATION =====================
@@ -111,12 +189,10 @@ function switchAuthTab(mode) {
   $("register-error")?.classList.add("hidden");
 }
 
-if ($("tab-login") && $("tab-register")) {
-  $("tab-login").addEventListener("click", () => switchAuthTab("login"));
-  $("tab-register").addEventListener("click", () => switchAuthTab("register"));
-}
+on("tab-login", "click", () => switchAuthTab("login"));
+on("tab-register", "click", () => switchAuthTab("register"));
 
-$("login-form").addEventListener("submit", async (e) => {
+on("login-form", "submit", async (e) => {
   e.preventDefault();
   const email = $("login-email").value.trim().toLowerCase();
   const password = $("login-password").value;
@@ -127,12 +203,17 @@ $("login-form").addEventListener("submit", async (e) => {
   try {
     await signInWithEmailAndPassword(auth, email, password);
   } catch (err) {
+    console.error("Login error:", err);
     if (err.code === "auth/too-many-requests") {
       errEl.textContent = "Too many failed attempts. Please wait a moment and try again.";
     } else if (err.code === "auth/invalid-email") {
       errEl.textContent = "Please enter a valid email address.";
+    } else if (err.code === "auth/invalid-credential" || err.code === "auth/wrong-password" || err.code === "auth/user-not-found") {
+      errEl.textContent = "Wrong email or password. If you haven't created an account yet, use Create Account.";
+    } else if (err.code === "auth/operation-not-allowed") {
+      errEl.textContent = "Email/Password sign-in is disabled in Firebase Authentication.";
     } else {
-      errEl.textContent = "Invalid credentials or unauthorized account.";
+      errEl.textContent = `Sign-in failed (${err.code || err.message}).`;
     }
     errEl.classList.remove("hidden");
   } finally {
@@ -140,78 +221,85 @@ $("login-form").addEventListener("submit", async (e) => {
   }
 });
 
-if ($("register-form")) {
-  $("register-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const displayName = $("reg-name").value.trim();
-    const email = $("reg-email").value.trim().toLowerCase();
-    const password = $("reg-password").value;
-    const confirm = $("reg-confirm").value;
-    const errEl = $("register-error");
-    errEl.classList.add("hidden");
+on("register-form", "submit", async (e) => {
+  e.preventDefault();
+  const displayName = $("reg-name").value.trim();
+  const email = $("reg-email").value.trim().toLowerCase();
+  const password = $("reg-password").value;
+  const confirm = $("reg-confirm").value;
+  const errEl = $("register-error");
+  errEl.classList.add("hidden");
 
-    if (displayName.length < 1 || displayName.length > 30) {
-      errEl.textContent = "Trainer name must be between 1 and 30 characters.";
-      errEl.classList.remove("hidden");
-      return;
+  if (displayName.length < 1 || displayName.length > 30) {
+    errEl.textContent = "Trainer name must be between 1 and 30 characters.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  if (password.length < 6) {
+    errEl.textContent = "Password must be at least 6 characters.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  if (password !== confirm) {
+    errEl.textContent = "Passwords do not match.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+
+  $("btn-register").disabled = true;
+  state.isRegistering = true;
+
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    await set(ref(db, `users/${cred.user.uid}`), {
+      email,
+      displayName,
+      role: "player",
+      slot: Math.floor(Date.now() / 1000)
+    });
+
+    state.isRegistering = false;
+    $("register-form").reset();
+    switchAuthTab("login");
+    await loadAuthenticatedUser(cred.user);
+    showToast(`Welcome, ${displayName}! Account created.`);
+  } catch (err) {
+    state.isRegistering = false;
+    console.error("Registration error:", err);
+
+    if (auth.currentUser) {
+      try { await signOut(auth); } catch {}
+      errEl.textContent = `Account created in Auth, but failed to save profile (${err.code || err.message}). Publish the updated Realtime Database rules.`;
+    } else if (err.code === "auth/email-already-in-use") {
+      errEl.textContent = "An account with this email already exists. Try signing in instead.";
+    } else if (err.code === "auth/weak-password") {
+      errEl.textContent = "Password is too weak. Use at least 6 characters.";
+    } else if (err.code === "auth/invalid-email") {
+      errEl.textContent = "Please enter a valid email address.";
+    } else if (err.code === "auth/operation-not-allowed") {
+      errEl.textContent = "Email/Password sign-up is disabled in Firebase Authentication.";
+    } else {
+      errEl.textContent = `Could not create account (${err.code || err.message}).`;
     }
-    if (password.length < 6) {
-      errEl.textContent = "Password must be at least 6 characters.";
-      errEl.classList.remove("hidden");
-      return;
-    }
-    if (password !== confirm) {
-      errEl.textContent = "Passwords do not match.";
-      errEl.classList.remove("hidden");
-      return;
-    }
+    errEl.classList.remove("hidden");
+  } finally {
+    $("btn-register").disabled = false;
+  }
+});
 
-    $("btn-register").disabled = true;
-    state.isRegistering = true;
-
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      await set(ref(db, `users/${cred.user.uid}`), {
-        email,
-        displayName,
-        role: "player",
-        slot: Math.floor(Date.now() / 1000)
-      });
-
-      state.isRegistering = false;
-      $("register-form").reset();
-      switchAuthTab("login");
-      await loadAuthenticatedUser(cred.user);
-      showToast(`Welcome, ${displayName}! Account created.`);
-    } catch (err) {
-      state.isRegistering = false;
-      console.error("Registration error:", err);
-
-      if (auth.currentUser) {
-        try { await signOut(auth); } catch {}
-        errEl.textContent = "Account created in Auth, but failed to save profile. Publish the updated Firebase rules.";
-      } else if (err.code === "auth/email-already-in-use") {
-        errEl.textContent = "An account with this email already exists. Try signing in instead.";
-      } else if (err.code === "auth/weak-password") {
-        errEl.textContent = "Password is too weak. Use at least 6 characters.";
-      } else if (err.code === "auth/invalid-email") {
-        errEl.textContent = "Please enter a valid email address.";
-      } else if (err.code === "auth/operation-not-allowed") {
-        errEl.textContent = "Email/Password sign-up is disabled in Firebase Authentication.";
-      } else {
-        errEl.textContent = "Could not create account. Please try again.";
-      }
-      errEl.classList.remove("hidden");
-    } finally {
-      $("btn-register").disabled = false;
-    }
-  });
-}
-
-$("btn-logout").addEventListener("click", async () => {
+on("btn-logout", "click", async () => {
   await setPresenceOffline();
+  await cancelActivePresenceDisconnect();
   clearListeners();
   state.activeRoomId = null;
+  state.lastGlobalActiveRoomId = null;
+  state.room = null;
+  state.allUsers = {};
+  state.roomsIndex = {};
+  state.roomsLoadedOnce = false;
+  state.knownRoomIds = new Set();
+  state.lastBuzzWinnerUid = null;
+  state.wasSeatedInActiveRoom = false;
   await signOut(auth);
 });
 
@@ -222,6 +310,8 @@ async function loadAuthenticatedUser(user) {
     state.profile = null;
     state.room = null;
     state.activeRoomId = null;
+    state.lastGlobalActiveRoomId = null;
+    state.wasSeatedInActiveRoom = false;
     showView("login");
     return;
   }
@@ -252,8 +342,10 @@ async function loadAuthenticatedUser(user) {
   } catch (err) {
     console.error("Profile fetch error:", err);
     const errEl = $("login-error");
-    errEl.textContent = "Failed to load user profile. Check Firebase rules.";
-    errEl.classList.remove("hidden");
+    if (errEl) {
+      errEl.textContent = `Failed to load user profile (${err.code || err.message}). Publish the updated Realtime Database rules.`;
+      errEl.classList.remove("hidden");
+    }
     showToast("Failed to load user profile. Check Firebase rules.");
     await signOut(auth);
   }
@@ -268,11 +360,13 @@ function watchConnectionState() {
   const unsub = onValue(ref(db, ".info/connected"), (snap) => {
     const connected = Boolean(snap.val());
     const indicator = $("connection-indicator");
-    indicator.textContent = connected ? "Live" : "Reconnecting...";
-    indicator.classList.toggle("online", connected);
-    indicator.classList.toggle("offline", !connected);
+    if (indicator) {
+      indicator.textContent = connected ? "Live" : "Reconnecting...";
+      indicator.classList.toggle("online", connected);
+      indicator.classList.toggle("offline", !connected);
+    }
     if (connected && state.activeRoomId) {
-      registerPresence(state.activeRoomId);
+      syncOwnPresenceOnline(state.activeRoomId).catch((err) => console.warn("Presence sync error:", err));
     }
   });
   state.unsubscribers.push(unsub);
@@ -291,35 +385,80 @@ async function bootstrapRealtimeSync() {
   });
   state.unsubscribers.push(unsubUsers);
 
+  const unsubRooms = onValue(ref(db, "rooms"), (snap) => {
+    const nextRooms = snap.val() || {};
+    const nextIds = new Set(Object.keys(nextRooms));
+
+    if (!isAdmin() && state.roomsLoadedOnce) {
+      nextIds.forEach((id) => {
+        if (!state.knownRoomIds.has(id)) {
+          const roomName = nextRooms[id]?.meta?.name || id;
+          showToast(`New room opened: ${roomName} (${id}) — click Join Room to enter!`, 4000);
+        }
+      });
+    }
+
+    state.roomsLoadedOnce = true;
+    state.knownRoomIds = nextIds;
+    state.roomsIndex = nextRooms;
+    renderRoomsList();
+    renderPlayerRoomsList();
+  });
+  state.unsubscribers.push(unsubRooms);
+
   const unsubActiveRoom = onValue(ref(db, "activeRoomId"), async (snap) => {
     let roomId = snap.val();
+    const prevGlobal = state.lastGlobalActiveRoomId;
+    state.lastGlobalActiveRoomId = roomId;
 
-    if (!roomId && isAdmin()) {
+    if (!roomId && isAdmin() && !state.creatingRoom) {
       roomId = "KANTO-01";
-      await createRoomInDb(roomId, "Indigo Plateau Championship", true);
+      state.creatingRoom = true;
+      try {
+        await createRoomInDb(roomId, "Indigo Plateau Championship", true);
+      } catch (err) {
+        console.error("Room init error:", err);
+        showToast(`Failed to create room (${err.code || err.message})`);
+      } finally {
+        state.creatingRoom = false;
+      }
       return;
     }
 
     if (!roomId) {
-      showToast("Waiting for an administrator to initialize the game room...");
+      showWaitingLobby("—");
       return;
     }
 
-    if (state.activeRoomId !== roomId) {
-      await setPresenceOffline();
-      state.activeRoomId = roomId;
-      subscribeToRoom(roomId);
-      await registerPresence(roomId);
+    const globalChanged = prevGlobal !== null && prevGlobal !== roomId;
+    if (isAdmin() || !state.activeRoomId || globalChanged) {
+      await switchViewedRoom(roomId);
+      if (!isAdmin() && globalChanged) {
+        const name = state.roomsIndex[roomId]?.meta?.name || roomId;
+        showToast(`Host opened ${name} (${roomId}). Click Join Room to play!`);
+      }
     }
   });
   state.unsubscribers.push(unsubActiveRoom);
+}
 
-  if (isAdmin()) {
-    const unsubRooms = onValue(ref(db, "rooms"), (snap) => {
-      state.roomsIndex = snap.val() || {};
-      renderRoomsList();
-    });
-    state.unsubscribers.push(unsubRooms);
+async function switchViewedRoom(roomId) {
+  if (!roomId) return;
+  if (state.activeRoomId === roomId && roomUnsub) return;
+
+  await setPresenceOffline();
+  await cancelActivePresenceDisconnect();
+  state.wasSeatedInActiveRoom = false;
+  state.room = null;
+  state.activeRoomId = roomId;
+  state.lastBuzzWinnerUid = null;
+  stopBuzzTimer();
+
+  subscribeToRoom(roomId);
+  try {
+    await syncOwnPresenceOnline(roomId);
+  } catch (err) {
+    console.warn("Presence sync error:", err);
   }
 }
 
@@ -329,10 +468,44 @@ function subscribeToRoom(roomId) {
     roomUnsub();
     roomUnsub = null;
   }
-  roomUnsub = onValue(ref(db, `rooms/${roomId}`), (snap) => {
+  roomUnsub = onValue(ref(db, `rooms/${roomId}`), async (snap) => {
     const data = snap.val();
-    if (!data) return;
+    if (!data) {
+      if (isAdmin() && !state.creatingRoom) {
+        state.creatingRoom = true;
+        try {
+          await createRoomInDb(roomId, "Indigo Plateau Championship", true);
+        } catch (err) {
+          console.error("Room recreate error:", err);
+          showToast(`Failed to create room (${err.code || err.message})`);
+        } finally {
+          state.creatingRoom = false;
+        }
+      } else if (!isAdmin()) {
+        state.room = null;
+        showWaitingLobby(roomId);
+      }
+      return;
+    }
+
     state.room = data;
+
+    if (!isAdmin() && state.user) {
+      const nowSeated = isSeatedInRoom(data, state.user.uid);
+      const nowKicked = isKickedFromRoom(data, state.user.uid);
+
+      if (state.wasSeatedInActiveRoom && !nowSeated) {
+        await cancelActivePresenceDisconnect();
+        if (nowKicked) {
+          showToast("You were kicked from this room by an administrator.", 4500);
+        }
+      }
+
+      if (nowSeated && state.presenceRoomId !== roomId) {
+        syncOwnPresenceOnline(roomId).catch(() => {});
+      }
+      state.wasSeatedInActiveRoom = nowSeated;
+    }
 
     const newWinner = data.activeQuestion?.buzzWinner?.uid || null;
     if (newWinner && newWinner !== state.lastBuzzWinnerUid) {
@@ -341,6 +514,7 @@ function subscribeToRoom(roomId) {
     state.lastBuzzWinnerUid = newWinner;
 
     renderCurrentView();
+    refreshOpenEditorMeta();
   });
   state.unsubscribers.push(() => {
     if (roomUnsub) {
@@ -350,7 +524,8 @@ function subscribeToRoom(roomId) {
   });
 }
 
-async function registerPresence(roomId) {
+// Marks admin online, or marks an ALREADY-SEATED player online (does NOT auto-join players)
+async function syncOwnPresenceOnline(roomId) {
   if (!state.user || !state.profile || !roomId) return;
   const uid = state.user.uid;
 
@@ -361,35 +536,163 @@ async function registerPresence(roomId) {
       slot: state.profile.slot ?? 0,
       online: true
     });
-    onDisconnect(ref(db, `rooms/${roomId}/admins/${uid}/online`)).set(false);
+    const onlineRef = ref(db, `rooms/${roomId}/admins/${uid}/online`);
+    state.presenceRef = onlineRef;
+    state.presenceRoomId = roomId;
+    onDisconnect(onlineRef).set(false);
   } else {
-    const playerRef = ref(db, `rooms/${roomId}/players/${uid}`);
-    const snap = await get(playerRef);
-    if (!snap.exists()) {
-      await set(playerRef, {
-        displayName: state.profile.displayName,
-        slot: state.profile.slot ?? 0,
-        score: 0,
-        lastDelta: 0,
-        lastDeltaAt: 0,
-        ready: false,
-        online: true
-      });
-    } else {
-      await set(ref(db, `rooms/${roomId}/players/${uid}/online`), true);
+    const playerSnap = await get(ref(db, `rooms/${roomId}/players/${uid}`));
+    const existing = playerSnap.val();
+    if (existing && typeof existing === "object" && existing.displayName) {
+      const onlineRef = ref(db, `rooms/${roomId}/players/${uid}/online`);
+      await set(onlineRef, true);
+      state.presenceRef = onlineRef;
+      state.presenceRoomId = roomId;
+      state.wasSeatedInActiveRoom = true;
+      onDisconnect(onlineRef).set(false);
     }
-    onDisconnect(ref(db, `rooms/${roomId}/players/${uid}/online`)).set(false);
   }
 }
 
 async function setPresenceOffline() {
   if (!state.user || !state.profile || !state.activeRoomId) return;
-  const path = isAdmin()
-    ? `rooms/${state.activeRoomId}/admins/${state.user.uid}/online`
-    : `rooms/${state.activeRoomId}/players/${state.user.uid}/online`;
+  const uid = state.user.uid;
+  if (isAdmin()) {
+    try {
+      await set(ref(db, `rooms/${state.activeRoomId}/admins/${uid}/online`), false);
+    } catch {}
+  } else if (isSeatedInRoom(state.room, uid)) {
+    try {
+      await set(ref(db, `rooms/${state.activeRoomId}/players/${uid}/online`), false);
+    } catch {}
+  }
+}
+
+// ===================== PLAYER JOIN / LEAVE & ADMIN KICK =====================
+async function joinRoom(roomId) {
+  if (isAdmin() || !state.user || !state.profile || !roomId) return;
+  const uid = state.user.uid;
+
   try {
-    await set(ref(db, path), false);
-  } catch {}
+    const roomSnap = await get(ref(db, `rooms/${roomId}`));
+    if (!roomSnap.exists()) {
+      showToast("That room no longer exists.");
+      return;
+    }
+
+    const roomData = roomSnap.val();
+    if (roomData.kicked?.[uid]) {
+      showToast("You were kicked from this room by an administrator.");
+      return;
+    }
+
+    const alreadySeated = Boolean(roomData.players?.[uid]?.displayName);
+    if (!alreadySeated && getValidRoomPlayerCount(roomData) >= MAX_ROOM_PLAYERS) {
+      showToast(`Room is full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS} players).`);
+      return;
+    }
+
+    if (state.activeRoomId !== roomId) {
+      await switchViewedRoom(roomId);
+    }
+
+    if (alreadySeated) {
+      const onlineRef = ref(db, `rooms/${roomId}/players/${uid}/online`);
+      await set(onlineRef, true);
+      state.presenceRef = onlineRef;
+      state.presenceRoomId = roomId;
+      state.wasSeatedInActiveRoom = true;
+      onDisconnect(onlineRef).set(false);
+      showToast(`Rejoined ${roomData.meta?.name || roomId}!`);
+      return;
+    }
+
+    await set(ref(db, `rooms/${roomId}/players/${uid}`), {
+      displayName: state.profile.displayName,
+      slot: state.profile.slot ?? 0,
+      joinedAt: Date.now(),
+      score: 0,
+      lastDelta: 0,
+      lastDeltaAt: 0,
+      ready: false,
+      online: true
+    });
+
+    const onlineRef = ref(db, `rooms/${roomId}/players/${uid}/online`);
+    state.presenceRef = onlineRef;
+    state.presenceRoomId = roomId;
+    state.wasSeatedInActiveRoom = true;
+    onDisconnect(onlineRef).set(false);
+    showToast(`Joined ${roomData.meta?.name || roomId}!`);
+  } catch (err) {
+    console.error("Join room error:", err);
+    showToast(`Could not join room (${err.code || err.message}).`);
+  }
+}
+
+async function leaveRoom(roomId = state.activeRoomId) {
+  if (isAdmin() || !state.user || !roomId) return;
+  const uid = state.user.uid;
+
+  try {
+    if (state.presenceRoomId === roomId) {
+      await cancelActivePresenceDisconnect();
+    }
+
+    const targetRoom = roomId === state.activeRoomId ? state.room : state.roomsIndex[roomId];
+    if (targetRoom?.activeQuestion?.buzzWinner?.uid === uid && !targetRoom?.activeQuestion?.revealedAnswer) {
+      try {
+        await remove(ref(db, `rooms/${roomId}/activeQuestion/buzzWinner`));
+      } catch {}
+    }
+
+    await remove(ref(db, `rooms/${roomId}/players/${uid}`));
+    if (roomId === state.activeRoomId) {
+      state.wasSeatedInActiveRoom = false;
+    }
+    showToast(`Left room ${roomId}.`);
+  } catch (err) {
+    console.error("Leave room error:", err);
+    showToast(`Could not leave room (${err.code || err.message}).`);
+  }
+}
+
+async function kickPlayer(uid, displayName = "Player") {
+  if (!isAdmin() || !state.activeRoomId || !uid) return;
+  if (!confirm(`Kick ${displayName} from this room?`)) return;
+
+  const roomId = state.activeRoomId;
+  const updates = {};
+  updates[`rooms/${roomId}/players/${uid}`] = null;
+  updates[`rooms/${roomId}/kicked/${uid}`] = {
+    displayName,
+    kickedAt: Date.now(),
+    kickedBy: state.user.uid
+  };
+
+  if (state.room?.activeQuestion?.buzzWinner?.uid === uid && !state.room?.activeQuestion?.revealedAnswer) {
+    updates[`rooms/${roomId}/activeQuestion/buzzWinner`] = null;
+    updates[`rooms/${roomId}/activeQuestion/status`] = "open";
+  }
+
+  try {
+    await update(ref(db), updates);
+    showToast(`${displayName} was kicked from the room.`);
+  } catch (err) {
+    console.error("Kick error:", err);
+    showToast(`Failed to kick player (${err.code || err.message}).`);
+  }
+}
+
+async function unkickPlayer(uid, displayName = "Player") {
+  if (!isAdmin() || !state.activeRoomId || !uid) return;
+  try {
+    await remove(ref(db, `rooms/${state.activeRoomId}/kicked/${uid}`));
+    showToast(`${displayName} can join this room again.`);
+  } catch (err) {
+    console.error("Allow back error:", err);
+    showToast(`Failed to allow player back (${err.code || err.message}).`);
+  }
 }
 
 // ===================== RENDER DISPATCHER =====================
@@ -399,6 +702,14 @@ function renderCurrentView() {
 
   $("topbar-room-name").textContent = room.meta?.name || "Pokémon Jeopardy";
   $("topbar-room-code").textContent = room.meta?.code || state.activeRoomId;
+
+  const kickedHere = !isAdmin() && isKickedFromRoom(room);
+  if (kickedHere) {
+    stopBuzzTimer();
+    showView("lobby");
+    renderLobby();
+    return;
+  }
 
   if (room.status === "lobby") {
     stopBuzzTimer();
@@ -414,28 +725,22 @@ function renderCurrentView() {
   }
 }
 
-function getOrderedPlayers() {
-  const roomPlayers = state.room?.players || {};
-  const list = [];
-
-  Object.entries(state.allUsers)
-    .filter(([, u]) => u.role === "player")
-    .forEach(([uid, u]) => {
-      const live = roomPlayers[uid] || {};
-      list.push({
-        uid,
-        displayName: live.displayName || u.displayName,
-        slot: u.slot ?? live.slot ?? 0,
-        score: live.score ?? 0,
-        lastDelta: live.lastDelta ?? 0,
-        lastDeltaAt: live.lastDeltaAt ?? 0,
-        ready: Boolean(live.ready),
-        online: Boolean(live.online)
-      });
-    });
-
-  list.sort((a, b) => a.slot - b.slot);
-  return list;
+function getOrderedPlayers(room = state.room) {
+  const roomPlayers = room?.players || {};
+  return Object.entries(roomPlayers)
+    .filter(([, live]) => live && typeof live === "object" && live.displayName)
+    .map(([uid, live]) => ({
+      uid,
+      displayName: live.displayName,
+      slot: live.joinedAt ?? live.slot ?? 0,
+      score: live.score ?? 0,
+      lastDelta: live.lastDelta ?? 0,
+      lastDeltaAt: live.lastDeltaAt ?? 0,
+      ready: Boolean(live.ready),
+      online: Boolean(live.online)
+    }))
+    .sort((a, b) => a.slot - b.slot)
+    .slice(0, MAX_ROOM_PLAYERS);
 }
 
 function getOrderedAdmins() {
@@ -461,32 +766,85 @@ function getOrderedAdmins() {
 // ===================== LOBBY RENDERING & ACTIONS =====================
 function renderLobby() {
   const room = state.room;
+  if (!room) return;
   $("lobby-room-name").textContent = room.meta?.name || "Pokémon Jeopardy";
   $("lobby-room-code").textContent = room.meta?.code || state.activeRoomId;
 
   const players = getOrderedPlayers();
-  const onlineCount = players.filter((p) => p.online).length;
-  $("lobby-player-count").textContent = onlineCount;
+  $("lobby-player-count").textContent = players.length;
   if ($("lobby-player-total")) {
-    $("lobby-player-total").textContent = Math.max(8, players.length);
+    $("lobby-player-total").textContent = MAX_ROOM_PLAYERS;
+  }
+
+  const seated = isSeatedInRoom(room);
+  const kicked = isKickedFromRoom(room);
+  const full = players.length >= MAX_ROOM_PLAYERS;
+
+  const kickedBanner = $("lobby-kicked-banner");
+  if (kickedBanner) {
+    kickedBanner.classList.toggle("hidden", isAdmin() || !kicked);
+  }
+
+  const statusNote = $("lobby-player-status-note");
+  if (statusNote) {
+    if (isAdmin()) {
+      statusNote.textContent = "Waiting for host to launch";
+    } else if (kicked) {
+      statusNote.textContent = "Kicked from this room";
+    } else if (seated) {
+      statusNote.textContent = "You are seated in this room";
+    } else if (full) {
+      statusNote.textContent = "Room full (8/8 players)";
+    } else {
+      statusNote.textContent = "Click Join Room to take a seat";
+    }
   }
 
   const grid = $("lobby-players-grid");
   grid.innerHTML = "";
-  players.forEach((p, idx) => {
-    const div = document.createElement("div");
-    div.className = `lobby-slot ${p.online ? "online" : ""} ${p.ready ? "ready" : ""}`;
-    div.innerHTML = `
-      <div class="slot-top">
-        <span>#${idx + 1} ${escapeHtml(p.displayName)}</span>
-        <span class="status-pill ${p.online ? "online" : "offline"}">${p.online ? "Online" : "Offline"}</span>
-      </div>
-      <div>
-        <span class="status-pill ${p.ready ? "ready" : "offline"}">${p.ready ? "✓ Ready" : "Not Ready"}</span>
-      </div>
-    `;
-    grid.appendChild(div);
-  });
+  if (players.length === 0) {
+    grid.innerHTML = `<p class="muted">No players have joined yet.</p>`;
+  } else {
+    players.forEach((p, idx) => {
+      const div = document.createElement("div");
+      div.className = `lobby-slot ${p.online ? "online" : ""} ${p.ready ? "ready" : ""}`;
+      div.innerHTML = `
+        <div class="slot-top">
+          <span>#${idx + 1} ${escapeHtml(p.displayName)}</span>
+          <span class="status-pill ${p.online ? "online" : "offline"}">${p.online ? "Online" : "Offline"}</span>
+        </div>
+        <div class="slot-actions">
+          <span class="status-pill ${p.ready ? "ready" : "offline"}">${p.ready ? "✓ Ready" : "Not Ready"}</span>
+          ${isAdmin() ? `<button type="button" class="btn btn-danger btn-xs" data-kick-uid="${escapeHtml(p.uid)}">Kick</button>` : ""}
+        </div>
+      `;
+      const kickBtn = div.querySelector("[data-kick-uid]");
+      if (kickBtn) {
+        kickBtn.addEventListener("click", () => kickPlayer(p.uid, p.displayName));
+      }
+      grid.appendChild(div);
+    });
+  }
+
+  // Kicked Players list for Admins
+  const kickedBox = $("lobby-kicked-box");
+  const kickedList = $("lobby-kicked-list");
+  if (isAdmin() && kickedBox && kickedList) {
+    const entries = Object.entries(room.kicked || {}).filter(([, info]) => info && typeof info === "object");
+    kickedBox.classList.toggle("hidden", entries.length === 0);
+    kickedList.innerHTML = "";
+    entries.forEach(([uid, info]) => {
+      const chip = document.createElement("div");
+      chip.className = "kicked-chip";
+      const name = info.displayName || state.allUsers[uid]?.displayName || "Trainer";
+      chip.innerHTML = `
+        <span>${escapeHtml(name)}</span>
+        <button type="button" class="btn btn-secondary btn-xs">Allow Back</button>
+      `;
+      chip.querySelector("button").addEventListener("click", () => unkickPlayer(uid, name));
+      kickedList.appendChild(chip);
+    });
+  }
 
   const adminsEl = $("lobby-admins-list");
   adminsEl.innerHTML = "";
@@ -503,22 +861,105 @@ function renderLobby() {
   });
 
   if (!isAdmin() && state.user) {
-    const me = room.players?.[state.user.uid];
-    const btn = $("btn-toggle-ready");
-    const ready = Boolean(me?.ready);
-    btn.textContent = ready ? "Cancel Ready" : "Mark Ready";
-    btn.classList.toggle("btn-success", ready);
-    btn.classList.toggle("btn-primary", !ready);
+    const joinBtn = $("btn-join-room");
+    const readyBtn = $("btn-toggle-ready");
+    const leaveBtn = $("btn-leave-room");
+
+    if (seated) {
+      joinBtn?.classList.add("hidden");
+      leaveBtn?.classList.remove("hidden");
+      if (readyBtn) {
+        readyBtn.classList.remove("hidden");
+        const ready = Boolean(room.players?.[state.user.uid]?.ready);
+        readyBtn.textContent = ready ? "Cancel Ready" : "Mark Ready";
+        readyBtn.classList.toggle("btn-success", ready);
+        readyBtn.classList.toggle("btn-primary", !ready);
+      }
+    } else {
+      readyBtn?.classList.add("hidden");
+      leaveBtn?.classList.add("hidden");
+      if (joinBtn) {
+        joinBtn.classList.remove("hidden");
+        if (kicked) {
+          joinBtn.disabled = true;
+          joinBtn.textContent = "Kicked by Admin";
+        } else if (full) {
+          joinBtn.disabled = true;
+          joinBtn.textContent = `Room Full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS})`;
+        } else {
+          joinBtn.disabled = false;
+          joinBtn.textContent = "Join Room";
+        }
+      }
+    }
   }
+
+  renderPlayerRoomsList();
 }
 
-$("btn-toggle-ready").addEventListener("click", async () => {
-  if (!state.activeRoomId || !state.user) return;
+function renderPlayerRoomsList() {
+  const list = $("player-rooms-list");
+  if (!list || isAdmin()) return;
+  list.innerHTML = "";
+
+  const entries = Object.entries(state.roomsIndex);
+  if (entries.length === 0) {
+    list.innerHTML = `<p class="muted">No rooms created yet. Wait for the host to create a room.</p>`;
+    return;
+  }
+
+  entries.forEach(([code, room]) => {
+    const seatedHere = isSeatedInRoom(room);
+    const kickedHere = isKickedFromRoom(room);
+    const count = getValidRoomPlayerCount(room);
+    const full = count >= MAX_ROOM_PLAYERS;
+    const isViewing = code === state.activeRoomId;
+
+    const card = document.createElement("div");
+    card.className = `lobby-slot ${seatedHere ? "ready" : ""}`;
+
+    let actionHtml = "";
+    if (kickedHere) {
+      actionHtml = `<button type="button" class="btn btn-danger btn-xs" disabled>Kicked</button>`;
+    } else if (seatedHere) {
+      actionHtml = `
+        ${!isViewing ? `<button type="button" class="btn btn-primary btn-xs" data-view-room="${escapeHtml(code)}">Open</button>` : `<span class="status-pill ready">Joined</span>`}
+        <button type="button" class="btn btn-danger btn-xs" data-leave-room="${escapeHtml(code)}">Leave</button>
+      `;
+    } else if (full) {
+      actionHtml = `<button type="button" class="btn btn-secondary btn-xs" data-view-room="${escapeHtml(code)}">Watch (Full)</button>`;
+    } else {
+      actionHtml = `<button type="button" class="btn btn-gold btn-xs" data-join-room="${escapeHtml(code)}">Join Room</button>`;
+    }
+
+    card.innerHTML = `
+      <div class="slot-top">
+        <span>${escapeHtml(room.meta?.name || code)}</span>
+        <span class="room-code-tag">${escapeHtml(code)}</span>
+      </div>
+      <div class="room-meta-line">${count} / ${MAX_ROOM_PLAYERS} players · Status: ${escapeHtml(room.status || "lobby")}</div>
+      <div class="slot-actions" style="justify-content:flex-end;">${actionHtml}</div>
+    `;
+
+    card.querySelector("[data-join-room]")?.addEventListener("click", () => joinRoom(code));
+    card.querySelector("[data-leave-room]")?.addEventListener("click", () => leaveRoom(code));
+    card.querySelector("[data-view-room]")?.addEventListener("click", () => switchViewedRoom(code));
+    list.appendChild(card);
+  });
+}
+
+on("btn-join-room", "click", () => joinRoom(state.activeRoomId));
+on("btn-game-join-room", "click", () => joinRoom(state.activeRoomId));
+on("btn-leave-room", "click", () => leaveRoom(state.activeRoomId));
+on("btn-game-leave-room", "click", () => leaveRoom(state.activeRoomId));
+
+on("btn-toggle-ready", "click", async () => {
+  if (!state.activeRoomId || !state.user || !state.room || !isSeatedInRoom()) return;
   const current = Boolean(state.room?.players?.[state.user.uid]?.ready);
   await set(ref(db, `rooms/${state.activeRoomId}/players/${state.user.uid}/ready`), !current);
 });
 
-$("btn-start-game").addEventListener("click", async () => {
+on("btn-start-game", "click", async () => {
   if (!isAdmin() || !state.activeRoomId) return;
   await update(ref(db, `rooms/${state.activeRoomId}`), {
     status: "playing"
@@ -537,6 +978,26 @@ function renderGame() {
     $("admin-timer-input").value = Number(room.timerSeconds) || 15;
   }
 
+  if (!isAdmin()) {
+    const seated = isSeatedInRoom(room);
+    const kicked = isKickedFromRoom(room);
+    const full = players.length >= MAX_ROOM_PLAYERS;
+    const joinBtn = $("btn-game-join-room");
+    const leaveBtn = $("btn-game-leave-room");
+
+    if (seated) {
+      joinBtn?.classList.add("hidden");
+      leaveBtn?.classList.remove("hidden");
+    } else {
+      leaveBtn?.classList.add("hidden");
+      if (joinBtn) {
+        joinBtn.classList.remove("hidden");
+        joinBtn.disabled = full || kicked;
+        joinBtn.textContent = kicked ? "Kicked" : full ? `Full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS})` : "Join Room";
+      }
+    }
+  }
+
   const usedCount = Object.values(board).filter((q) => q.used).length;
   $("game-progress-text").textContent = `${usedCount} / 25 Questions Played`;
 
@@ -551,9 +1012,8 @@ function renderGame() {
     phasePill.textContent = "BUZZERS OPEN";
   }
 
-  const half = Math.ceil(players.length / 2);
-  renderPlayerColumn($("players-left"), players.slice(0, half), aq);
-  renderPlayerColumn($("players-right"), players.slice(half), aq);
+  renderPlayerColumn($("players-left"), players.slice(0, 4), aq);
+  renderPlayerColumn($("players-right"), players.slice(4, 8), aq);
 
   if (!aq.questionId) {
     stopBuzzTimer();
@@ -603,8 +1063,15 @@ function renderPlayerColumn(container, players, aq) {
         <span>${p.score}</span>
         ${showDelta ? `<span class="score-delta ${p.lastDelta > 0 ? "pos" : "neg"}">${p.lastDelta > 0 ? "+" : ""}${p.lastDelta}</span>` : ""}
       </div>
-      <div class="player-tags">${statusTag}</div>
+      <div class="player-card-foot">
+        <div class="player-tags">${statusTag}</div>
+        ${isAdmin() ? `<button type="button" class="btn btn-danger btn-xs" data-kick-uid="${escapeHtml(p.uid)}">Kick</button>` : ""}
+      </div>
     `;
+    const kickBtn = card.querySelector("[data-kick-uid]");
+    if (kickBtn) {
+      kickBtn.addEventListener("click", () => kickPlayer(p.uid, p.displayName));
+    }
     container.appendChild(card);
   });
 }
@@ -613,24 +1080,24 @@ function renderBoard(board) {
   const grid = $("jeopardy-board");
   grid.innerHTML = "";
 
-  // Row 0: 5 Category Headers
-  CATEGORIES.forEach((cat) => {
+  const categories = getRoomCategories();
+  categories.forEach((cat) => {
     const header = document.createElement("div");
     header.className = "category-header";
     header.textContent = cat;
     grid.appendChild(header);
   });
 
-  // Rows 1..5: 25 Question Tiles (100, 200, 300, 400, 500) — Admin only clickable
+  // Rows 1..5: 25 Question Tiles — Admin only clickable
   POINT_VALUES.forEach((pts, rIdx) => {
-    CATEGORIES.forEach((_, cIdx) => {
+    categories.forEach((_, cIdx) => {
       const id = `q_${cIdx}_${rIdx}`;
       const q = board[id];
       const btn = document.createElement("button");
       const used = Boolean(q?.used);
       btn.type = "button";
       btn.className = `tile-btn ${used ? "used" : ""} ${!used && isAdmin() ? "clickable" : ""}`;
-      btn.textContent = used ? "—" : `${pts}`;
+      btn.textContent = used ? "—" : `${q?.points ?? pts}`;
       btn.disabled = used || !isAdmin();
 
       if (!used && isAdmin()) {
@@ -644,7 +1111,10 @@ function renderBoard(board) {
 function renderQuestionStage(q, aq) {
   if (!q) return;
 
-  $("q-category-badge").textContent = q.category;
+  const colIdx = Number(String(q.id || "q_0_0").split("_")[1]) || 0;
+  const liveCategory = getRoomCategories()[colIdx] || q.category;
+
+  $("q-category-badge").textContent = liveCategory;
   $("q-points-badge").textContent = `${q.points} PTS`;
   $("q-difficulty-badge").textContent = q.difficulty || "Standard";
   $("q-text").textContent = q.question;
@@ -695,14 +1165,18 @@ function renderQuestionStage(q, aq) {
   // Player Buzzer State
   if (!isAdmin() && state.user) {
     const uid = state.user.uid;
+    const seated = isSeatedInRoom();
     const alreadyTried = Boolean(aq.attemptedPlayers?.[uid]);
     const someoneBuzzed = Boolean(aq.buzzWinner);
-    const canBuzz = aq.status === "open" && !aq.revealedAnswer && !someoneBuzzed && !alreadyTried;
+    const canBuzz = seated && aq.status === "open" && !aq.revealedAnswer && !someoneBuzzed && !alreadyTried;
 
     const btn = $("btn-buzz");
     btn.disabled = !canBuzz;
 
-    if (aq.buzzWinner?.uid === uid) {
+    if (!seated) {
+      btn.querySelector(".buzz-main").textContent = "SPECTATING";
+      btn.querySelector(".buzz-sub").textContent = "Click Join Room above to play";
+    } else if (aq.buzzWinner?.uid === uid) {
       btn.querySelector(".buzz-main").textContent = "YOUR TURN!";
       btn.querySelector(".buzz-sub").textContent = "Give your answer to the host";
     } else if (alreadyTried) {
@@ -737,7 +1211,7 @@ function renderQuestionStage(q, aq) {
       select.appendChild(opt);
     });
 
-    if (aq.buzzWinner?.uid) {
+    if (aq.buzzWinner?.uid && players.some((p) => p.uid === aq.buzzWinner.uid)) {
       select.value = aq.buzzWinner.uid;
     } else if (prevSelected && players.some((p) => p.uid === prevSelected)) {
       select.value = prevSelected;
@@ -758,6 +1232,7 @@ function renderQuestionStage(q, aq) {
 // ===================== ATOMIC BUZZER TRANSACTION =====================
 async function attemptBuzz() {
   if (isAdmin() || !state.user || !state.activeRoomId || !state.room) return;
+  if (!isSeatedInRoom()) return;
   const aq = state.room.activeQuestion;
   if (!aq?.questionId || aq.status !== "open" || aq.revealedAnswer || aq.buzzWinner) return;
   if (aq.attemptedPlayers?.[state.user.uid]) return;
@@ -783,11 +1258,11 @@ async function attemptBuzz() {
   }
 }
 
-$("btn-buzz").addEventListener("click", attemptBuzz);
+on("btn-buzz", "click", attemptBuzz);
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" && !isAdmin() && state.room?.status === "playing") {
     const tag = document.activeElement?.tagName;
-    if (tag !== "INPUT" && tag !== "TEXTAREA") {
+    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
       e.preventDefault();
       attemptBuzz();
     }
@@ -807,19 +1282,19 @@ async function openQuestion(questionId) {
   });
 }
 
-$("admin-target-player").addEventListener("change", () => {
+on("admin-target-player", "change", () => {
   const aq = state.room?.activeQuestion;
   const canJudge = Boolean($("admin-target-player").value) && !aq?.revealedAnswer;
   $("btn-mark-correct").disabled = !canJudge;
   $("btn-mark-incorrect").disabled = !canJudge;
 });
 
-$("btn-mark-correct").addEventListener("click", async () => {
+on("btn-mark-correct", "click", async () => {
   if (!isAdmin() || !state.room) return;
   const aq = state.room.activeQuestion;
   const q = state.room.board?.[aq?.questionId];
   const targetUid = $("admin-target-player").value;
-  if (!targetUid || !q) return;
+  if (!targetUid || !q || !isSeatedInRoom(state.room, targetUid)) return;
 
   const targetPlayer = getOrderedPlayers().find((p) => p.uid === targetUid);
   const currentScore = state.room.players?.[targetUid]?.score || 0;
@@ -837,12 +1312,12 @@ $("btn-mark-correct").addEventListener("click", async () => {
   showToast(`${targetPlayer?.displayName || "Player"} +${q.points} pts!`);
 });
 
-$("btn-mark-incorrect").addEventListener("click", async () => {
+on("btn-mark-incorrect", "click", async () => {
   if (!isAdmin() || !state.room) return;
   const aq = state.room.activeQuestion;
   const q = state.room.board?.[aq?.questionId];
   const targetUid = $("admin-target-player").value;
-  if (!targetUid || !q) return;
+  if (!targetUid || !q || !isSeatedInRoom(state.room, targetUid)) return;
 
   const targetPlayer = getOrderedPlayers().find((p) => p.uid === targetUid);
   const currentScore = state.room.players?.[targetUid]?.score || 0;
@@ -861,13 +1336,13 @@ $("btn-mark-incorrect").addEventListener("click", async () => {
   showToast(`${targetPlayer?.displayName || "Player"} -${q.points} pts. Rebound open!`);
 });
 
-$("btn-toggle-hint").addEventListener("click", async () => {
+on("btn-toggle-hint", "click", async () => {
   if (!isAdmin() || !state.room?.activeQuestion?.questionId) return;
   const next = !state.room.activeQuestion.showHint;
   await set(ref(db, `rooms/${state.activeRoomId}/activeQuestion/showHint`), next);
 });
 
-$("btn-reveal-answer").addEventListener("click", async () => {
+on("btn-reveal-answer", "click", async () => {
   if (!isAdmin() || !state.room?.activeQuestion?.questionId) return;
   const qId = state.room.activeQuestion.questionId;
   const updates = {};
@@ -877,7 +1352,7 @@ $("btn-reveal-answer").addEventListener("click", async () => {
   await update(ref(db), updates);
 });
 
-$("btn-reset-question").addEventListener("click", async () => {
+on("btn-reset-question", "click", async () => {
   if (!isAdmin() || !state.room?.activeQuestion?.questionId) return;
   const qId = state.room.activeQuestion.questionId;
   await set(ref(db, `rooms/${state.activeRoomId}/activeQuestion`), {
@@ -891,7 +1366,7 @@ $("btn-reset-question").addEventListener("click", async () => {
   showToast("Question reset — all buzzers reopened.");
 });
 
-$("btn-close-question").addEventListener("click", async () => {
+on("btn-close-question", "click", async () => {
   if (!isAdmin() || !state.activeRoomId) return;
   await set(ref(db, `rooms/${state.activeRoomId}/activeQuestion`), {
     questionId: null,
@@ -903,7 +1378,7 @@ $("btn-close-question").addEventListener("click", async () => {
   });
 });
 
-$("btn-next-question").addEventListener("click", async () => {
+on("btn-next-question", "click", async () => {
   if (!isAdmin() || !state.room) return;
   const board = state.room.board || {};
   const currentId = state.room.activeQuestion?.questionId;
@@ -937,12 +1412,12 @@ $("btn-next-question").addEventListener("click", async () => {
   }
 });
 
-$("btn-back-lobby").addEventListener("click", async () => {
+on("btn-back-lobby", "click", async () => {
   if (!isAdmin() || !state.activeRoomId) return;
   await set(ref(db, `rooms/${state.activeRoomId}/status`), "lobby");
 });
 
-$("btn-end-game").addEventListener("click", async () => {
+on("btn-end-game", "click", async () => {
   if (!isAdmin() || !state.activeRoomId) return;
   if (!confirm("End the game and show final results to all players?")) return;
   await update(ref(db, `rooms/${state.activeRoomId}`), {
@@ -968,24 +1443,26 @@ async function resetEntireGame(goToStatus = "lobby") {
     updates[`rooms/${state.activeRoomId}/board/${qId}/used`] = false;
   });
 
-  Object.keys(state.room.players || {}).forEach((uid) => {
-    updates[`rooms/${state.activeRoomId}/players/${uid}/score`] = 0;
-    updates[`rooms/${state.activeRoomId}/players/${uid}/lastDelta`] = 0;
-    updates[`rooms/${state.activeRoomId}/players/${uid}/lastDeltaAt`] = 0;
-    updates[`rooms/${state.activeRoomId}/players/${uid}/ready`] = false;
+  Object.entries(state.room.players || {}).forEach(([uid, p]) => {
+    if (p && typeof p === "object" && p.displayName) {
+      updates[`rooms/${state.activeRoomId}/players/${uid}/score`] = 0;
+      updates[`rooms/${state.activeRoomId}/players/${uid}/lastDelta`] = 0;
+      updates[`rooms/${state.activeRoomId}/players/${uid}/lastDeltaAt`] = 0;
+      updates[`rooms/${state.activeRoomId}/players/${uid}/ready`] = false;
+    }
   });
 
   await update(ref(db), updates);
   showToast("Game reset successfully.");
 }
 
-$("btn-reset-game").addEventListener("click", () => {
+on("btn-reset-game", "click", () => {
   if (confirm("Reset all scores and all 25 board tiles?")) {
     resetEntireGame("playing");
   }
 });
 
-$("btn-play-again").addEventListener("click", () => resetEntireGame("lobby"));
+on("btn-play-again", "click", () => resetEntireGame("lobby"));
 
 // ===================== RESULTS VIEW =====================
 function renderResults() {
@@ -1024,42 +1501,93 @@ function renderResults() {
   });
 }
 
-// ===================== QUESTION EDITOR MODAL (ADMIN) =====================
-$("btn-open-editor").addEventListener("click", () => {
+// ===================== CATEGORY & QUESTION EDITOR MODAL (ADMIN) =====================
+on("btn-open-editor", "click", () => {
   if (!isAdmin() || !state.room?.board) return;
-  renderEditorList();
+  loadCategoryInputs();
+  renderEditorList(state.selectedEditorQId);
   $("modal-editor").classList.remove("hidden");
 });
 
-function renderEditorList(selectedId = "q_0_0") {
+function loadCategoryInputs(skipFocused = false) {
+  const categories = getRoomCategories();
+  categories.forEach((cat, idx) => {
+    const input = $(`edit-cat-${idx}`);
+    if (!input) return;
+    if (skipFocused && document.activeElement === input) return;
+    input.value = cat;
+  });
+}
+
+function refreshOpenEditorMeta() {
+  const modal = $("modal-editor");
+  if (!isAdmin() || !modal || modal.classList.contains("hidden") || !state.room?.board) return;
+  loadCategoryInputs(true);
+  renderEditorList(state.selectedEditorQId, false);
+  const colIdx = Number(String(state.selectedEditorQId || "q_0_0").split("_")[1]) || 0;
+  if ($("edit-category")) {
+    $("edit-category").value = getRoomCategories()[colIdx] || "";
+  }
+}
+
+on("btn-save-categories", "click", async () => {
+  if (!isAdmin() || !state.activeRoomId || !state.room) return;
+  const currentCats = getRoomCategories();
+  const updates = {};
+
+  for (let cIdx = 0; cIdx < 5; cIdx++) {
+    const raw = ($(`edit-cat-${cIdx}`)?.value || "").trim();
+    const nextCat = (raw || currentCats[cIdx]).slice(0, 40);
+    updates[`rooms/${state.activeRoomId}/categories/${cIdx}`] = nextCat;
+    for (let rIdx = 0; rIdx < 5; rIdx++) {
+      updates[`rooms/${state.activeRoomId}/board/q_${cIdx}_${rIdx}/category`] = nextCat;
+    }
+  }
+
+  try {
+    await update(ref(db), updates);
+    showToast("Categories updated!");
+  } catch (err) {
+    console.error("Save categories error:", err);
+    showToast(`Failed to save categories (${err.code || err.message}).`);
+  }
+});
+
+function renderEditorList(selectedId = "q_0_0", loadForm = true) {
   const listEl = $("editor-list");
+  if (!listEl || !state.room?.board) return;
   listEl.innerHTML = "";
   const board = state.room.board;
+  const categories = getRoomCategories();
+  state.selectedEditorQId = board[selectedId] ? selectedId : "q_0_0";
 
-  CATEGORIES.forEach((cat, cIdx) => {
+  categories.forEach((cat, cIdx) => {
     POINT_VALUES.forEach((pts, rIdx) => {
       const id = `q_${cIdx}_${rIdx}`;
       const q = board[id];
       if (!q) return;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `editor-item ${id === selectedId ? "active" : ""}`;
-      btn.textContent = `${cat} — ${pts}`;
+      btn.className = `editor-item ${id === state.selectedEditorQId ? "active" : ""}`;
+      btn.textContent = `${cat} — ${q.points ?? pts}`;
       btn.addEventListener("click", () => {
-        renderEditorList(id);
-        loadQuestionIntoForm(q);
+        state.selectedEditorQId = id;
+        renderEditorList(id, true);
       });
       listEl.appendChild(btn);
     });
   });
 
-  if (board[selectedId]) loadQuestionIntoForm(board[selectedId]);
+  if (loadForm && board[state.selectedEditorQId]) {
+    loadQuestionIntoForm(board[state.selectedEditorQId]);
+  }
 }
 
 function loadQuestionIntoForm(q) {
+  const colIdx = Number(String(q.id || "q_0_0").split("_")[1]) || 0;
   $("edit-q-id").value = q.id;
-  $("edit-category").value = q.category;
-  $("edit-points").value = q.points;
+  $("edit-category").value = getRoomCategories()[colIdx] || q.category || "";
+  $("edit-points").value = q.points ?? 100;
   $("edit-difficulty").value = q.difficulty || "Easy";
   $("edit-question").value = q.question || "";
   $("edit-answer").value = q.answer || "";
@@ -1067,43 +1595,43 @@ function loadQuestionIntoForm(q) {
   $("edit-image").value = q.imageUrl || "";
 }
 
-$("editor-form").addEventListener("submit", async (e) => {
+on("editor-form", "submit", async (e) => {
   e.preventDefault();
   if (!isAdmin() || !state.activeRoomId) return;
   const id = $("edit-q-id").value;
-  await update(ref(db, `rooms/${state.activeRoomId}/board/${id}`), {
-    difficulty: $("edit-difficulty").value,
-    question: $("edit-question").value.trim(),
-    answer: $("edit-answer").value.trim(),
-    hint: $("edit-hint").value.trim(),
-    imageUrl: $("edit-image").value.trim()
-  });
-  showToast("Question saved!");
+  const colIdx = Number(String(id || "q_0_0").split("_")[1]) || 0;
+  const catName = getRoomCategories()[colIdx];
+  const points = Math.max(10, parseInt($("edit-points").value, 10) || 100);
+
+  try {
+    await update(ref(db, `rooms/${state.activeRoomId}/board/${id}`), {
+      category: catName,
+      points,
+      difficulty: $("edit-difficulty").value,
+      question: $("edit-question").value.trim(),
+      answer: $("edit-answer").value.trim(),
+      hint: $("edit-hint").value.trim(),
+      imageUrl: $("edit-image").value.trim()
+    });
+    showToast("Question saved!");
+  } catch (err) {
+    console.error("Save question error:", err);
+    showToast(`Failed to save question (${err.code || err.message}).`);
+  }
 });
 
-// ===================== ROOM MANAGER MODAL (ADMIN) =====================
-$("btn-open-rooms").addEventListener("click", () => {
-  if (!isAdmin()) return;
+// ===================== ROOM MANAGER MODAL (ADMIN & PLAYERS) =====================
+on("btn-open-rooms", "click", () => {
   renderRoomsList();
   $("modal-rooms").classList.remove("hidden");
 });
 
 async function createRoomInDb(code, name, makeActive = true) {
   const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-  const initialPlayers = {};
-  Object.entries(state.allUsers)
-    .filter(([, u]) => u.role === "player")
-    .forEach(([uid, u]) => {
-      initialPlayers[uid] = {
-        displayName: u.displayName,
-        slot: u.slot ?? 0,
-        score: 0,
-        lastDelta: 0,
-        lastDeltaAt: 0,
-        ready: false,
-        online: false
-      };
-    });
+  if (!cleanCode) {
+    showToast("Please enter a valid room code.");
+    return;
+  }
 
   await set(ref(db, `rooms/${cleanCode}`), {
     meta: {
@@ -1113,7 +1641,10 @@ async function createRoomInDb(code, name, makeActive = true) {
       createdAt: Date.now()
     },
     status: "lobby",
-    players: initialPlayers,
+    timerSeconds: 15,
+    categories: [...CATEGORIES],
+    players: {},
+    kicked: {},
     admins: {},
     board: createInitialBoard(),
     activeQuestion: {
@@ -1131,53 +1662,96 @@ async function createRoomInDb(code, name, makeActive = true) {
   }
 }
 
-$("create-room-form").addEventListener("submit", async (e) => {
+on("create-room-form", "submit", async (e) => {
   e.preventDefault();
   if (!isAdmin()) return;
   const name = $("new-room-name").value;
   const code = $("new-room-code").value;
-  await createRoomInDb(code, name, true);
+  const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  await createRoomInDb(cleanCode, name, true);
   $("new-room-name").value = "";
   $("new-room-code").value = "";
   $("modal-rooms").classList.add("hidden");
-  showToast(`Switched to room ${code.toUpperCase()}`);
+  showToast(`Room ${cleanCode} created — waiting for players to join!`);
 });
 
 function renderRoomsList() {
   const list = $("rooms-list");
   if (!list) return;
   list.innerHTML = "";
-  Object.entries(state.roomsIndex).forEach(([code, room]) => {
+
+  const entries = Object.entries(state.roomsIndex);
+  if (entries.length === 0) {
+    list.innerHTML = `<p class="muted">No rooms available yet.</p>`;
+    return;
+  }
+
+  entries.forEach(([code, room]) => {
     const isCurrent = code === state.activeRoomId;
+    const count = getValidRoomPlayerCount(room);
+    const full = count >= MAX_ROOM_PLAYERS;
     const row = document.createElement("div");
     row.className = "room-row";
-    row.innerHTML = `
-      <div>
-        <strong>${escapeHtml(room.meta?.name || code)}</strong>
-        <div class="muted">${escapeHtml(code)} · Status: ${escapeHtml(room.status || "lobby")}</div>
-      </div>
-      <div style="display:flex;gap:0.4rem;">
-        <button class="btn btn-sm ${isCurrent ? "btn-gold" : "btn-primary"}" ${isCurrent ? "disabled" : ""}>
-          ${isCurrent ? "Active" : "Switch"}
-        </button>
-        ${!isCurrent ? `<button class="btn btn-sm btn-danger" data-del="${escapeHtml(code)}">Delete</button>` : ""}
-      </div>
-    `;
-    const switchBtn = row.querySelector("button");
-    if (!isCurrent) {
-      switchBtn.addEventListener("click", async () => {
-        await set(ref(db, "activeRoomId"), code);
-        $("modal-rooms").classList.add("hidden");
+
+    if (isAdmin()) {
+      row.innerHTML = `
+        <div>
+          <strong>${escapeHtml(room.meta?.name || code)}</strong>
+          <div class="muted">${escapeHtml(code)} · ${count}/${MAX_ROOM_PLAYERS} players · ${escapeHtml(room.status || "lobby")}</div>
+        </div>
+        <div style="display:flex;gap:0.4rem;">
+          <button type="button" class="btn btn-sm ${isCurrent ? "btn-gold" : "btn-primary"}" ${isCurrent ? "disabled" : ""} data-switch="${escapeHtml(code)}">
+            ${isCurrent ? "Active" : "Switch"}
+          </button>
+          ${!isCurrent ? `<button type="button" class="btn btn-sm btn-danger" data-del="${escapeHtml(code)}">Delete</button>` : ""}
+        </div>
+      `;
+      row.querySelector("[data-switch]")?.addEventListener("click", async () => {
+        if (!isCurrent) {
+          await set(ref(db, "activeRoomId"), code);
+          $("modal-rooms").classList.add("hidden");
+        }
       });
-    }
-    const delBtn = row.querySelector("[data-del]");
-    if (delBtn) {
-      delBtn.addEventListener("click", async () => {
+      row.querySelector("[data-del]")?.addEventListener("click", async () => {
         if (confirm(`Delete room ${code}?`)) {
           await remove(ref(db, `rooms/${code}`));
         }
       });
+    } else {
+      const seatedHere = isSeatedInRoom(room);
+      const kickedHere = isKickedFromRoom(room);
+      let buttons = "";
+      if (kickedHere) {
+        buttons = `<button type="button" class="btn btn-sm btn-danger" disabled>Kicked</button>`;
+      } else if (seatedHere) {
+        buttons = `
+          ${!isCurrent ? `<button type="button" class="btn btn-sm btn-primary" data-open="${escapeHtml(code)}">Open</button>` : `<span class="status-pill ready">Active</span>`}
+          <button type="button" class="btn btn-sm btn-danger" data-leave="${escapeHtml(code)}">Leave</button>
+        `;
+      } else if (full) {
+        buttons = `<button type="button" class="btn btn-sm btn-secondary" data-open="${escapeHtml(code)}">Watch (Full)</button>`;
+      } else {
+        buttons = `<button type="button" class="btn btn-sm btn-gold" data-join="${escapeHtml(code)}">Join</button>`;
+      }
+
+      row.innerHTML = `
+        <div>
+          <strong>${escapeHtml(room.meta?.name || code)}</strong>
+          <div class="muted">${escapeHtml(code)} · ${count}/${MAX_ROOM_PLAYERS} players · ${escapeHtml(room.status || "lobby")}</div>
+        </div>
+        <div style="display:flex;gap:0.4rem;align-items:center;">${buttons}</div>
+      `;
+      row.querySelector("[data-join]")?.addEventListener("click", async () => {
+        await joinRoom(code);
+        $("modal-rooms").classList.add("hidden");
+      });
+      row.querySelector("[data-leave]")?.addEventListener("click", () => leaveRoom(code));
+      row.querySelector("[data-open]")?.addEventListener("click", async () => {
+        await switchViewedRoom(code);
+        $("modal-rooms").classList.add("hidden");
+      });
     }
+
     list.appendChild(row);
   });
 }
@@ -1185,7 +1759,7 @@ function renderRoomsList() {
 // Close modal buttons
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    $(btn.dataset.closeModal).classList.add("hidden");
+    $(btn.dataset.closeModal)?.classList.add("hidden");
   });
 });
 
@@ -1243,12 +1817,10 @@ function syncBuzzTimer(aq) {
   tick();
 }
 
-if ($("btn-set-timer")) {
-  $("btn-set-timer").addEventListener("click", async () => {
-    if (!isAdmin() || !state.activeRoomId) return;
-    const secs = Math.max(1, parseInt($("admin-timer-input").value, 10) || 15);
-    $("admin-timer-input").value = secs;
-    await set(ref(db, `rooms/${state.activeRoomId}/timerSeconds`), secs);
-    showToast(`Timer set to ${secs}s`);
-  });
-}
+on("btn-set-timer", "click", async () => {
+  if (!isAdmin() || !state.activeRoomId) return;
+  const secs = Math.max(1, parseInt($("admin-timer-input").value, 10) || 15);
+  $("admin-timer-input").value = secs;
+  await set(ref(db, `rooms/${state.activeRoomId}/timerSeconds`), secs);
+  showToast(`Timer set to ${secs}s`);
+});
