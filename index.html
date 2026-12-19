@@ -28,7 +28,7 @@
         <span id="user-role-badge" class="role-badge">PLAYER</span>
         <span id="user-display-name">Trainer</span>
       </div>
-      <button type="button" id="btn-open-rooms" class="btn btn-secondary btn-sm admin-only hidden">Rooms</button>
+      <button type="button" id="btn-open-rooms" class="btn btn-secondary btn-sm">Rooms</button>
       <button type="button" id="btn-open-editor" class="btn btn-secondary btn-sm admin-only hidden">Edit Questions</button>
       <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">Sign Out</button>
     </div>
@@ -94,6 +94,10 @@
   <!-- ===================== 2. LOBBY VIEW ===================== -->
   <main id="view-lobby" class="view view-lobby hidden">
     <div class="lobby-container">
+      <div id="lobby-kicked-banner" class="kicked-banner hidden">
+        You were kicked from this room by an administrator. Join another available room below or wait for an admin to allow you back.
+      </div>
+
       <section class="lobby-header-card">
         <div>
           <span class="eyebrow">GAME LOBBY</span>
@@ -101,7 +105,9 @@
           <p class="lobby-meta">Room Code: <strong id="lobby-room-code">KANTO-01</strong></p>
         </div>
         <div class="lobby-actions">
+          <button type="button" id="btn-join-room" class="btn btn-gold player-only hidden">Join Room</button>
           <button type="button" id="btn-toggle-ready" class="btn btn-primary player-only hidden">Mark Ready</button>
+          <button type="button" id="btn-leave-room" class="btn btn-danger player-only hidden">Leave Room</button>
           <button type="button" id="btn-start-game" class="btn btn-gold admin-only hidden">Start Game</button>
         </div>
       </section>
@@ -109,10 +115,15 @@
       <div class="lobby-grid">
         <section class="card">
           <div class="card-header">
-            <h3>Players (<span id="lobby-player-count">0</span> / <span id="lobby-player-total">8</span> Connected)</h3>
-            <span class="muted">Waiting for host to launch</span>
+            <h3>Players (<span id="lobby-player-count">0</span> / <span id="lobby-player-total">8</span> Joined)</h3>
+            <span id="lobby-player-status-note" class="muted">Waiting for host to launch</span>
           </div>
           <div id="lobby-players-grid" class="lobby-slots-grid"></div>
+
+          <div id="lobby-kicked-box" class="kicked-box admin-only hidden">
+            <h4>Kicked Players</h4>
+            <div id="lobby-kicked-list" class="kicked-list"></div>
+          </div>
         </section>
 
         <section class="card">
@@ -124,6 +135,7 @@
             <h4>Match Rules</h4>
             <ul>
               <li>5 Categories × 5 Values (100–500 pts).</li>
+              <li>Up to 8 players can join each room.</li>
               <li>Only administrators can open questions.</li>
               <li>First valid buzz locks all other buzzers.</li>
               <li>Correct: +Full Points. Incorrect: -Full Points &amp; rebounds to remaining players.</li>
@@ -131,16 +143,29 @@
           </div>
         </section>
       </div>
+
+      <!-- Player Room Browser -->
+      <section id="player-rooms-card" class="card player-only hidden">
+        <div class="card-header">
+          <h3>Available Rooms</h3>
+          <span class="muted">Pick a room created by the host to join or leave</span>
+        </div>
+        <div id="player-rooms-list" class="player-rooms-list"></div>
+      </section>
     </div>
   </main>
 
   <!-- ===================== 3. GAME VIEW ===================== -->
   <main id="view-game" class="view view-game hidden">
-    <!-- Top Status & Admin Control Bar -->
+    <!-- Top Status & Control Bar -->
     <section id="game-status-bar" class="game-status-bar">
       <div class="status-info">
         <span id="game-phase-pill" class="phase-pill">SELECT A QUESTION</span>
         <span id="game-progress-text" class="muted">0 / 25 Questions Played</span>
+      </div>
+      <div class="player-game-controls player-only hidden">
+        <button type="button" id="btn-game-join-room" class="btn btn-gold btn-sm hidden">Join Room</button>
+        <button type="button" id="btn-game-leave-room" class="btn btn-danger btn-sm hidden">Leave Room</button>
       </div>
       <div class="admin-global-controls admin-only hidden">
         <button type="button" id="btn-back-lobby" class="btn btn-secondary btn-sm">Lobby</button>
@@ -259,25 +284,56 @@
     </div>
   </main>
 
-  <!-- ===================== QUESTION EDITOR MODAL ===================== -->
+  <!-- ===================== QUESTION & CATEGORY EDITOR MODAL ===================== -->
   <div id="modal-editor" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-editor-title">
     <div class="modal-content modal-lg">
       <div class="modal-header">
-        <h3 id="modal-editor-title">Edit Questions</h3>
+        <h3 id="modal-editor-title">Edit Categories &amp; Questions</h3>
         <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-editor">Close</button>
       </div>
+
+      <!-- Editable Categories Section -->
+      <div class="editor-categories-box">
+        <div class="editor-categories-head">
+          <h4>Board Categories</h4>
+          <button type="button" id="btn-save-categories" class="btn btn-gold btn-sm">Save Categories</button>
+        </div>
+        <div class="editor-categories-grid">
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="edit-cat-0">Category 1</label>
+            <input type="text" id="edit-cat-0" maxlength="40" />
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="edit-cat-1">Category 2</label>
+            <input type="text" id="edit-cat-1" maxlength="40" />
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="edit-cat-2">Category 3</label>
+            <input type="text" id="edit-cat-2" maxlength="40" />
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="edit-cat-3">Category 4</label>
+            <input type="text" id="edit-cat-3" maxlength="40" />
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="edit-cat-4">Category 5</label>
+            <input type="text" id="edit-cat-4" maxlength="40" />
+          </div>
+        </div>
+      </div>
+
       <div class="editor-layout">
         <div id="editor-list" class="editor-list"></div>
         <form id="editor-form">
           <input type="hidden" id="edit-q-id" />
           <div class="form-row">
             <div class="form-group">
-              <label for="edit-category">Category</label>
+              <label for="edit-category">Category (rename above)</label>
               <input type="text" id="edit-category" readonly />
             </div>
             <div class="form-group">
               <label for="edit-points">Points</label>
-              <input type="text" id="edit-points" readonly />
+              <input type="number" id="edit-points" min="10" step="10" required />
             </div>
             <div class="form-group">
               <label for="edit-difficulty">Difficulty</label>
@@ -312,14 +368,14 @@
     </div>
   </div>
 
-  <!-- ===================== ROOM MANAGER MODAL ===================== -->
+  <!-- ===================== ROOM MANAGER MODAL (ADMIN & PLAYERS) ===================== -->
   <div id="modal-rooms" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-rooms-title">
     <div class="modal-content">
       <div class="modal-header">
-        <h3 id="modal-rooms-title">Manage Rooms</h3>
+        <h3 id="modal-rooms-title">Rooms</h3>
         <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-rooms">Close</button>
       </div>
-      <form id="create-room-form">
+      <form id="create-room-form" class="admin-only hidden">
         <div class="form-row">
           <div class="form-group">
             <label for="new-room-name">Room Name</label>
