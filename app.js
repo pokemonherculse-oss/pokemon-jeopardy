@@ -19,6 +19,9 @@ import {
 import { CATEGORIES, POINT_VALUES, createInitialBoard } from "./questions-seed.js";
 
 const MAX_ROOM_PLAYERS = 8;
+const DEFAULT_BONUS_MESSAGE = "FREE SCORE! Bonus points awarded — no question needed!";
+const MAX_IMAGE_DATA_URL_CHARS = 380000;
+const HARD_MAX_IMAGE_DATA_URL_CHARS = 700000;
 
 // ===================== STATE =====================
 const state = {
@@ -42,6 +45,11 @@ const state = {
   selectedEditorQId: "q_0_0",
   unsubscribers: []
 };
+
+let roomUnsub = null;
+let imagePreviewTimer = null;
+let editorImageToken = 0;
+let stageImageToken = 0;
 
 // ===================== DOM REFERENCES =====================
 const $ = (id) => document.getElementById(id);
@@ -94,11 +102,14 @@ function showView(name) {
 
 function clearListeners() {
   stopBuzzTimer();
+  if (roomUnsub) {
+    try { roomUnsub(); } catch {}
+    roomUnsub = null;
+  }
   state.unsubscribers.forEach((unsub) => {
     try { unsub(); } catch {}
   });
   state.unsubscribers = [];
-  roomUnsub = null;
 }
 
 function isAdmin() {
@@ -130,6 +141,52 @@ function getRoomCategories(room = state.room) {
     if (fallbackQ?.category) return fallbackQ.category;
     return CATEGORIES[idx] || `Category ${idx + 1}`;
   });
+}
+
+function parseTileCoords(id = "q_0_0") {
+  const parts = String(id).split("_");
+  return {
+    col: Math.max(0, Math.min(4, Number(parts[1]) || 0)),
+    row: Math.max(0, Math.min(4, Number(parts[2]) || 0))
+  };
+}
+
+function isBonusTile(q) {
+  return Boolean(q && (q.isBonus === true || q.type === "bonus"));
+}
+
+function getTileBonusPoints(q) {
+  return Math.max(1, parseInt(q?.bonusPoints ?? q?.points, 10) || 300);
+}
+
+function isBonusHidden(q) {
+  return q?.hideBonus !== false;
+}
+
+function rollRandomScore(minVal, maxVal, stepVal) {
+  const min = Math.max(1, parseInt(minVal, 10) || 1);
+  const max = Math.max(min, parseInt(maxVal, 10) || min);
+  const step = Math.max(1, parseInt(stepVal, 10) || 1);
+  const steps = Math.floor((max - min) / step);
+  return min + Math.floor(Math.random() * (steps + 1)) * step;
+}
+
+function getSortedBoardQuestions(board = {}) {
+  return Object.values(board)
+    .filter((q) => q && typeof q === "object" && q.id)
+    .sort((a, b) => {
+      const ca = parseTileCoords(a.id);
+      const cb = parseTileCoords(b.id);
+      return ca.col !== cb.col ? ca.col - cb.col : ca.row - cb.row;
+    });
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function applyRoleVisibility() {
@@ -173,6 +230,238 @@ async function cancelActivePresenceDisconnect() {
     } catch {}
     state.presenceRef = null;
     state.presenceRoomId = null;
+  }
+}
+
+// ===================== UNIVERSAL IMAGE HELPERS =====================
+function normalizeImageUrl(raw) {
+  const val = String(raw ?? "").trim();
+  if (!val) return "";
+
+  if (/^data:image\//i.test(val)) return val;
+  if (/^(\.\/|\.\.\/|\/)/.test(val)) return val;
+
+  let candidate = val;
+  if (candidate.startsWith("//")) {
+    candidate = `https:${candidate}`;
+  } else if (/^www\./i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+
+  // Keep relative paths (e.g. images/pikachu.png) untouched
+  if (!/^https?:\/\//i.test(candidate)) {
+    return val;
+  }
+
+  try {
+    const url = new URL(candidate);
+    const host = url.hostname.toLowerCase();
+
+    // Google Drive links -> embeddable thumbnail endpoint
+    if (host === "drive.google.com" || host === "docs.google.com") {
+      const fileMatch = url.pathname.match(/\/file\/d\/([^/]+)/);
+      const id = fileMatch?.[1] || url.searchParams.get("id");
+      if (id) {
+        return `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w1200`;
+      }
+    }
+
+    // Dropbox share links -> direct content host
+    if (host === "www.dropbox.com" || host === "dropbox.com") {
+      url.hostname = "dl.dropboxusercontent.com";
+      url.searchParams.delete("dl");
+      url.searchParams.set("raw", "1");
+      return url.toString();
+    }
+
+    // GitHub blob view -> raw.githubusercontent.com
+    if (host === "github.com") {
+      const blobMatch = url.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+      if (blobMatch) {
+        return `https://raw.githubusercontent.com/${blobMatch[1]}/${blobMatch[2]}/${blobMatch[3]}`;
+      }
+    }
+
+    // Imgur single page link -> direct i.imgur.com image
+    if (host === "imgur.com" || host === "www.imgur.com") {
+      const imgurMatch = url.pathname.match(/^\/([a-zA-Z0-9]{5,10})$/);
+      if (imgurMatch) {
+        return `https://i.imgur.com/${imgurMatch[1]}.png`;
+      }
+    }
+
+    // Wikimedia / Wikipedia File: page -> Special:FilePath redirect
+    if (host.endsWith("wikipedia.org") || host === "commons.wikimedia.org") {
+      const filePageMatch = url.pathname.match(/^\/wiki\/(File:.+)$/i);
+      if (filePageMatch) {
+        return `https://commons.wikimedia.org/wiki/Special:FilePath/${filePageMatch[1].slice(5)}`;
+      }
+    }
+
+    return url.toString();
+  } catch {
+    return val;
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Could not read file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadHtmlImageFromUrl(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not decode image."));
+    img.src = src;
+  });
+}
+
+async function compressImageFile(file) {
+  if (!file || (!file.type.startsWith("image/") && !/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(file.name || ""))) {
+    throw new Error("Please choose a valid image file.");
+  }
+
+  // Keep SVG and reasonably small GIFs intact so animation/vectors aren't flattened
+  if (file.type === "image/svg+xml" || (file.type === "image/gif" && file.size <= 260 * 1024)) {
+    const rawDataUrl = await readFileAsDataUrl(file);
+    if (rawDataUrl.length <= HARD_MAX_IMAGE_DATA_URL_CHARS) {
+      return { dataUrl: rawDataUrl, sizeKb: Math.max(1, Math.round((rawDataUrl.length * 0.75) / 1024)) };
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadHtmlImageFromUrl(objectUrl);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas image processing unavailable.");
+
+    const origW = img.naturalWidth || img.width || 1;
+    const origH = img.naturalHeight || img.height || 1;
+    const hasAlphaType = /png|webp|gif/i.test(file.type);
+    const targetFormats = hasAlphaType ? ["image/webp", "image/jpeg"] : ["image/jpeg", "image/webp"];
+    const attempts = [
+      { maxDim: 900, quality: 0.82 },
+      { maxDim: 720, quality: 0.74 },
+      { maxDim: 560, quality: 0.64 },
+      { maxDim: 420, quality: 0.52 }
+    ];
+
+    let best = "";
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxDim / Math.max(origW, origH));
+      const w = Math.max(1, Math.round(origW * scale));
+      const h = Math.max(1, Math.round(origH * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      let dataUrl = "";
+      for (const fmt of targetFormats) {
+        const candidate = canvas.toDataURL(fmt, attempt.quality);
+        if (candidate.startsWith(`data:${fmt}`)) {
+          dataUrl = candidate;
+          break;
+        }
+      }
+      if (!dataUrl) {
+        dataUrl = canvas.toDataURL("image/jpeg", attempt.quality);
+      }
+
+      best = dataUrl;
+      if (dataUrl.length <= MAX_IMAGE_DATA_URL_CHARS) break;
+    }
+
+    if (best.length > HARD_MAX_IMAGE_DATA_URL_CHARS) {
+      throw new Error("Image is still too large after compression. Try a smaller image or an external URL.");
+    }
+
+    return {
+      dataUrl: best,
+      sizeKb: Math.max(1, Math.round((best.length * 0.75) / 1024))
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function setEditorImageStatus(message = "", statusClass = "") {
+  const el = $("editor-image-status");
+  if (!el) return;
+  el.classList.remove("ok", "error", "loading", "hidden");
+  if (!message) {
+    el.textContent = "";
+    el.classList.add("hidden");
+    return;
+  }
+  el.textContent = message;
+  if (statusClass) el.classList.add(statusClass);
+}
+
+function updateEditorImagePreview(rawUrl, options = {}) {
+  const preview = $("editor-image-preview");
+  if (!preview) return;
+
+  const trimmed = String(rawUrl ?? "").trim();
+  const token = ++editorImageToken;
+
+  if (!trimmed) {
+    preview.classList.add("hidden");
+    preview.removeAttribute("src");
+    setEditorImageStatus("");
+    return;
+  }
+
+  const normalized = normalizeImageUrl(trimmed);
+  preview.referrerPolicy = "no-referrer";
+  setEditorImageStatus("Loading image preview...", "loading");
+
+  preview.onload = () => {
+    if (token !== editorImageToken) return;
+    preview.classList.remove("hidden");
+    if (options.customOkMessage) {
+      setEditorImageStatus(options.customOkMessage, "ok");
+    } else if (/^data:image\//i.test(normalized)) {
+      const kb = Math.max(1, Math.round((normalized.length * 0.75) / 1024));
+      setEditorImageStatus(`Image ready (~${kb} KB).`, "ok");
+    } else if (normalized !== trimmed) {
+      setEditorImageStatus("Image loaded (link auto-converted for embedding).", "ok");
+    } else {
+      setEditorImageStatus("Image loaded successfully.", "ok");
+    }
+  };
+
+  preview.onerror = () => {
+    if (token !== editorImageToken) return;
+    preview.classList.add("hidden");
+    preview.removeAttribute("src");
+    setEditorImageStatus(
+      "Could not load image. Check that the link is public and direct, or upload/paste the file instead.",
+      "error"
+    );
+  };
+
+  preview.src = normalized;
+}
+
+async function handleImageFile(file) {
+  setEditorImageStatus("Processing image...", "loading");
+  try {
+    const { dataUrl, sizeKb } = await compressImageFile(file);
+    if ($("edit-image")) $("edit-image").value = dataUrl;
+    updateEditorImagePreview(dataUrl, {
+      customOkMessage: `Image ready (~${sizeKb} KB) — click Save Tile to apply.`
+    });
+  } catch (err) {
+    console.error("Image processing error:", err);
+    setEditorImageStatus(err.message || "Could not process image file.", "error");
   }
 }
 
@@ -462,12 +751,12 @@ async function switchViewedRoom(roomId) {
   }
 }
 
-let roomUnsub = null;
 function subscribeToRoom(roomId) {
   if (roomUnsub) {
-    roomUnsub();
+    try { roomUnsub(); } catch {}
     roomUnsub = null;
   }
+
   roomUnsub = onValue(ref(db, `rooms/${roomId}`), async (snap) => {
     const data = snap.val();
     if (!data) {
@@ -515,12 +804,6 @@ function subscribeToRoom(roomId) {
 
     renderCurrentView();
     refreshOpenEditorMeta();
-  });
-  state.unsubscribers.push(() => {
-    if (roomUnsub) {
-      roomUnsub();
-      roomUnsub = null;
-    }
   });
 }
 
@@ -733,8 +1016,8 @@ function getOrderedPlayers(room = state.room) {
       uid,
       displayName: live.displayName,
       slot: live.joinedAt ?? live.slot ?? 0,
-      score: live.score ?? 0,
-      lastDelta: live.lastDelta ?? 0,
+      score: Number(live.score) || 0,
+      lastDelta: Number(live.lastDelta) || 0,
       lastDeltaAt: live.lastDeltaAt ?? 0,
       ready: Boolean(live.ready),
       online: Boolean(live.online)
@@ -973,6 +1256,8 @@ function renderGame() {
   const board = room.board || {};
   const aq = room.activeQuestion || { questionId: null, status: "idle" };
   const players = getOrderedPlayers();
+  const activeQ = aq.questionId ? board[aq.questionId] : null;
+  const activeIsBonus = isBonusTile(activeQ);
 
   if (isAdmin() && $("admin-timer-input") && document.activeElement !== $("admin-timer-input")) {
     $("admin-timer-input").value = Number(room.timerSeconds) || 15;
@@ -1004,6 +1289,8 @@ function renderGame() {
   const phasePill = $("game-phase-pill");
   if (!aq.questionId) {
     phasePill.textContent = "SELECT A QUESTION";
+  } else if (activeIsBonus) {
+    phasePill.textContent = aq.revealedAnswer ? "FREE SCORE AWARDED" : "FREE SCORE TILE";
   } else if (aq.revealedAnswer) {
     phasePill.textContent = "ANSWER REVEALED";
   } else if (aq.buzzWinner) {
@@ -1012,10 +1299,10 @@ function renderGame() {
     phasePill.textContent = "BUZZERS OPEN";
   }
 
-  renderPlayerColumn($("players-left"), players.slice(0, 4), aq);
-  renderPlayerColumn($("players-right"), players.slice(4, 8), aq);
+  renderPlayerColumn($("players-left"), players.slice(0, 4), aq, activeIsBonus);
+  renderPlayerColumn($("players-right"), players.slice(4, 8), aq, activeIsBonus);
 
-  if (!aq.questionId) {
+  if (!aq.questionId || !activeQ) {
     stopBuzzTimer();
     $("board-wrapper").classList.remove("hidden");
     $("question-stage").classList.add("hidden");
@@ -1023,25 +1310,32 @@ function renderGame() {
   } else {
     $("board-wrapper").classList.add("hidden");
     $("question-stage").classList.remove("hidden");
-    renderQuestionStage(board[aq.questionId], aq);
+    renderQuestionStage(activeQ, aq);
   }
 }
 
-function renderPlayerColumn(container, players, aq) {
+function renderPlayerColumn(container, players, aq, activeIsBonus = false) {
   container.innerHTML = "";
   const now = Date.now();
   const attempted = aq.attemptedPlayers || {};
   const buzzWinnerUid = aq.buzzWinner?.uid || null;
+  const bonusWinnerUid = aq.bonusWinner?.uid || null;
 
   players.forEach((p) => {
     const isMe = state.user?.uid === p.uid;
-    const isWinner = buzzWinnerUid === p.uid;
-    const hasAttempted = Boolean(attempted[p.uid]);
+    const isWinner = activeIsBonus ? bonusWinnerUid === p.uid : buzzWinnerUid === p.uid;
+    const hasAttempted = !activeIsBonus && Boolean(attempted[p.uid]);
     const showDelta = p.lastDelta !== 0 && now - (p.lastDeltaAt || 0) < 7000;
 
     let statusTag = `<span class="tag">Standby</span>`;
     if (aq.questionId) {
-      if (isWinner) {
+      if (activeIsBonus) {
+        if (bonusWinnerUid === p.uid) {
+          statusTag = `<span class="tag buzzing">+${Number(aq.bonusWinner?.points) || 0} FREE!</span>`;
+        } else {
+          statusTag = `<span class="tag">Bonus Round</span>`;
+        }
+      } else if (isWinner) {
         statusTag = `<span class="tag buzzing">BUZZED IN!</span>`;
       } else if (hasAttempted) {
         statusTag = `<span class="tag locked">Answered</span>`;
@@ -1088,17 +1382,34 @@ function renderBoard(board) {
     grid.appendChild(header);
   });
 
-  // Rows 1..5: 25 Question Tiles — Admin only clickable
   POINT_VALUES.forEach((pts, rIdx) => {
     categories.forEach((_, cIdx) => {
       const id = `q_${cIdx}_${rIdx}`;
       const q = board[id];
       const btn = document.createElement("button");
       const used = Boolean(q?.used);
+      const bonus = isBonusTile(q);
+      const hiddenBonus = isBonusHidden(q);
+      const faceVal = String(q?.points ?? pts);
+
       btn.type = "button";
       btn.className = `tile-btn ${used ? "used" : ""} ${!used && isAdmin() ? "clickable" : ""}`;
-      btn.textContent = used ? "—" : `${q?.points ?? pts}`;
       btn.disabled = used || !isAdmin();
+
+      if (used) {
+        btn.textContent = "—";
+      } else if (bonus && (isAdmin() || !hiddenBonus)) {
+        const bonusPts = getTileBonusPoints(q);
+        if (hiddenBonus && isAdmin()) {
+          btn.classList.add("tile-bonus-admin");
+          btn.innerHTML = `<span>${escapeHtml(faceVal)}</span><span class="tile-bonus-tag">FREE +${bonusPts} (Hidden)</span>`;
+        } else {
+          btn.classList.add("tile-bonus-public");
+          btn.innerHTML = `<span>${escapeHtml(faceVal)}</span><span class="tile-bonus-tag">FREE +${bonusPts}</span>`;
+        }
+      } else {
+        btn.textContent = faceVal;
+      }
 
       if (!used && isAdmin()) {
         btn.addEventListener("click", () => openQuestion(id));
@@ -1108,27 +1419,64 @@ function renderBoard(board) {
   });
 }
 
+function renderStageImage(rawUrl) {
+  const imgEl = $("q-image");
+  const fallbackEl = $("q-image-fallback");
+  if (!imgEl) return;
+
+  const token = ++stageImageToken;
+  if (fallbackEl) {
+    fallbackEl.textContent = "";
+    fallbackEl.classList.add("hidden");
+  }
+
+  const normalized = normalizeImageUrl(rawUrl);
+  if (!normalized) {
+    imgEl.classList.add("hidden");
+    imgEl.removeAttribute("src");
+    return;
+  }
+
+  imgEl.referrerPolicy = "no-referrer";
+  imgEl.onload = () => {
+    if (token !== stageImageToken) return;
+    imgEl.classList.remove("hidden");
+    if (fallbackEl) fallbackEl.classList.add("hidden");
+  };
+  imgEl.onerror = () => {
+    if (token !== stageImageToken) return;
+    imgEl.classList.add("hidden");
+    imgEl.removeAttribute("src");
+    if (fallbackEl) {
+      fallbackEl.textContent = "Image could not be loaded (broken link or blocked by host).";
+      fallbackEl.classList.remove("hidden");
+    }
+  };
+  imgEl.src = normalized;
+}
+
 function renderQuestionStage(q, aq) {
   if (!q) return;
 
-  const colIdx = Number(String(q.id || "q_0_0").split("_")[1]) || 0;
+  const stage = $("question-stage");
+  const bonus = isBonusTile(q);
+  const bonusPts = getTileBonusPoints(q);
+  const colIdx = parseTileCoords(q.id).col;
   const liveCategory = getRoomCategories()[colIdx] || q.category;
 
-  $("q-category-badge").textContent = liveCategory;
-  $("q-points-badge").textContent = `${q.points} PTS`;
-  $("q-difficulty-badge").textContent = q.difficulty || "Standard";
-  $("q-text").textContent = q.question;
+  stage?.classList.toggle("is-bonus-stage", bonus);
 
-  const imgEl = $("q-image");
-  if (q.imageUrl) {
-    imgEl.src = q.imageUrl;
-    imgEl.classList.remove("hidden");
-  } else {
-    imgEl.classList.add("hidden");
-  }
+  $("q-category-badge").textContent = liveCategory;
+  $("q-points-badge").textContent = bonus ? `FREE +${bonusPts} PTS` : `${q.points} PTS`;
+  $("q-difficulty-badge").textContent = bonus ? "Bonus Tile" : (q.difficulty || "Standard");
+  $("q-text").textContent = bonus
+    ? (q.bonusMessage?.trim() || DEFAULT_BONUS_MESSAGE)
+    : (q.question || "");
+
+  renderStageImage(q.imageUrl);
 
   const hintEl = $("q-hint");
-  if (aq.showHint && q.hint) {
+  if (!bonus && aq.showHint && q.hint) {
     hintEl.textContent = `Hint: ${q.hint}`;
     hintEl.classList.remove("hidden");
   } else {
@@ -1140,7 +1488,16 @@ function renderQuestionStage(q, aq) {
   const buzzText = $("buzz-status-text");
   banner.classList.remove("winner", "locked");
 
-  if (aq.revealedAnswer) {
+  if (bonus) {
+    banner.classList.add("winner");
+    if (aq.revealedAnswer && aq.bonusWinner) {
+      buzzText.textContent = `🎉 ${aq.bonusWinner.displayName} received +${aq.bonusWinner.points} FREE PTS!`;
+    } else if (aq.revealedAnswer) {
+      buzzText.textContent = "Free score round closed.";
+    } else {
+      buzzText.textContent = `🎉 FREE SCORE! Admin is selecting a player to award +${bonusPts} pts.`;
+    }
+  } else if (aq.revealedAnswer) {
     banner.classList.add("locked");
     buzzText.textContent = "Question closed — Answer revealed.";
   } else if (aq.buzzWinner) {
@@ -1153,10 +1510,20 @@ function renderQuestionStage(q, aq) {
     buzzText.textContent = "Buzzers are locked.";
   }
 
-  // Answer Reveal
+  // Answer Reveal Box
   const ansBox = $("answer-reveal-box");
-  if (aq.revealedAnswer) {
-    $("q-answer-text").textContent = q.answer;
+  const ansLabel = ansBox?.querySelector(".answer-label");
+  if (bonus) {
+    if (aq.revealedAnswer && aq.bonusWinner) {
+      if (ansLabel) ansLabel.textContent = "FREE SCORE AWARDED";
+      $("q-answer-text").textContent = `${aq.bonusWinner.displayName} (+${aq.bonusWinner.points} pts)`;
+      ansBox.classList.remove("hidden");
+    } else {
+      ansBox.classList.add("hidden");
+    }
+  } else if (aq.revealedAnswer) {
+    if (ansLabel) ansLabel.textContent = "CORRECT ANSWER";
+    $("q-answer-text").textContent = q.answer || "";
     ansBox.classList.remove("hidden");
   } else {
     ansBox.classList.add("hidden");
@@ -1168,12 +1535,17 @@ function renderQuestionStage(q, aq) {
     const seated = isSeatedInRoom();
     const alreadyTried = Boolean(aq.attemptedPlayers?.[uid]);
     const someoneBuzzed = Boolean(aq.buzzWinner);
-    const canBuzz = seated && aq.status === "open" && !aq.revealedAnswer && !someoneBuzzed && !alreadyTried;
+    const canBuzz = !bonus && seated && aq.status === "open" && !aq.revealedAnswer && !someoneBuzzed && !alreadyTried;
 
     const btn = $("btn-buzz");
     btn.disabled = !canBuzz;
 
-    if (!seated) {
+    if (bonus) {
+      btn.querySelector(".buzz-main").textContent = aq.revealedAnswer ? "AWARDED" : "FREE SCORE";
+      btn.querySelector(".buzz-sub").textContent = aq.revealedAnswer
+        ? "Waiting for next question"
+        : "No buzzer needed — admin is awarding bonus points";
+    } else if (!seated) {
       btn.querySelector(".buzz-main").textContent = "SPECTATING";
       btn.querySelector(".buzz-sub").textContent = "Click Join Room above to play";
     } else if (aq.buzzWinner?.uid === uid) {
@@ -1196,7 +1568,13 @@ function renderQuestionStage(q, aq) {
 
   // Admin Controls State
   if (isAdmin()) {
-    $("admin-answer-key").textContent = q.answer;
+    $("admin-answer-preview")?.classList.toggle("hidden", bonus);
+    $("admin-bonus-actions")?.classList.toggle("hidden", !bonus);
+    $("admin-normal-btn-group")?.classList.toggle("hidden", bonus);
+
+    if (!bonus) {
+      $("admin-answer-key").textContent = q.answer || "";
+    }
 
     const select = $("admin-target-player");
     const prevSelected = select.value;
@@ -1204,29 +1582,51 @@ function renderQuestionStage(q, aq) {
 
     select.innerHTML = `<option value="">-- Choose a player --</option>`;
     players.forEach((p) => {
-      const tried = Boolean(aq.attemptedPlayers?.[p.uid]);
+      const tried = !bonus && Boolean(aq.attemptedPlayers?.[p.uid]);
       const opt = document.createElement("option");
       opt.value = p.uid;
       opt.textContent = `${p.displayName} (${p.score} pts)${tried ? " [Already Answered]" : ""}`;
       select.appendChild(opt);
     });
 
-    if (aq.buzzWinner?.uid && players.some((p) => p.uid === aq.buzzWinner.uid)) {
+    if (bonus) {
+      if (aq.bonusWinner?.uid && players.some((p) => p.uid === aq.bonusWinner.uid)) {
+        select.value = aq.bonusWinner.uid;
+      } else if (prevSelected && players.some((p) => p.uid === prevSelected)) {
+        select.value = prevSelected;
+      }
+    } else if (aq.buzzWinner?.uid && players.some((p) => p.uid === aq.buzzWinner.uid)) {
       select.value = aq.buzzWinner.uid;
     } else if (prevSelected && players.some((p) => p.uid === prevSelected)) {
       select.value = prevSelected;
     }
 
-    const canJudge = Boolean(select.value) && !aq.revealedAnswer;
-    $("btn-mark-correct").disabled = !canJudge;
-    $("btn-mark-incorrect").disabled = !canJudge;
-    $("btn-mark-correct").textContent = `Mark Correct (+${q.points})`;
-    $("btn-mark-incorrect").textContent = `Mark Incorrect (-${q.points})`;
-    $("btn-toggle-hint").textContent = aq.showHint ? "Hide Hint" : "Show Hint";
-    $("btn-toggle-hint").disabled = !q.hint;
+    const canJudge = Boolean(select.value) && !aq.revealedAnswer && isSeatedInRoom(state.room, select.value);
+
+    if (bonus) {
+      if ($("btn-random-player")) {
+        $("btn-random-player").disabled = players.length === 0 || Boolean(aq.revealedAnswer);
+      }
+      if ($("btn-award-bonus")) {
+        $("btn-award-bonus").disabled = !canJudge;
+        $("btn-award-bonus").textContent = `Award Free Score (+${bonusPts})`;
+      }
+    } else {
+      const pts = Number(q.points) || 0;
+      $("btn-mark-correct").disabled = !canJudge;
+      $("btn-mark-incorrect").disabled = !canJudge;
+      $("btn-mark-correct").textContent = `Mark Correct (+${pts})`;
+      $("btn-mark-incorrect").textContent = `Mark Incorrect (-${pts})`;
+      $("btn-toggle-hint").textContent = aq.showHint ? "Hide Hint" : "Show Hint";
+      $("btn-toggle-hint").disabled = !q.hint;
+    }
   }
 
-  syncBuzzTimer(aq);
+  if (bonus) {
+    stopBuzzTimer();
+  } else {
+    syncBuzzTimer(aq);
+  }
 }
 
 // ===================== ATOMIC BUZZER TRANSACTION =====================
@@ -1235,6 +1635,7 @@ async function attemptBuzz() {
   if (!isSeatedInRoom()) return;
   const aq = state.room.activeQuestion;
   if (!aq?.questionId || aq.status !== "open" || aq.revealedAnswer || aq.buzzWinner) return;
+  if (isBonusTile(state.room.board?.[aq.questionId])) return;
   if (aq.attemptedPlayers?.[state.user.uid]) return;
 
   const buzzRef = ref(db, `rooms/${state.activeRoomId}/activeQuestion/buzzWinner`);
@@ -1262,7 +1663,8 @@ on("btn-buzz", "click", attemptBuzz);
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" && !isAdmin() && state.room?.status === "playing") {
     const tag = document.activeElement?.tagName;
-    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+    const modalOpen = Boolean(document.querySelector(".modal:not(.hidden)"));
+    if (!modalOpen && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
       e.preventDefault();
       attemptBuzz();
     }
@@ -1271,11 +1673,13 @@ window.addEventListener("keydown", (e) => {
 
 // ===================== ADMIN QUESTION & GAME CONTROLS =====================
 async function openQuestion(questionId) {
-  if (!isAdmin() || !state.activeRoomId) return;
+  if (!isAdmin() || !state.activeRoomId || !state.room?.board?.[questionId]) return;
+  const q = state.room.board[questionId];
   await set(ref(db, `rooms/${state.activeRoomId}/activeQuestion`), {
     questionId,
-    status: "open",
+    status: isBonusTile(q) ? "bonus" : "open",
     buzzWinner: null,
+    bonusWinner: null,
     attemptedPlayers: {},
     showHint: false,
     revealedAnswer: false
@@ -1284,9 +1688,66 @@ async function openQuestion(questionId) {
 
 on("admin-target-player", "change", () => {
   const aq = state.room?.activeQuestion;
-  const canJudge = Boolean($("admin-target-player").value) && !aq?.revealedAnswer;
-  $("btn-mark-correct").disabled = !canJudge;
-  $("btn-mark-incorrect").disabled = !canJudge;
+  const targetUid = $("admin-target-player").value;
+  const canAct = Boolean(targetUid) && !aq?.revealedAnswer && isSeatedInRoom(state.room, targetUid);
+  if ($("btn-mark-correct")) $("btn-mark-correct").disabled = !canAct;
+  if ($("btn-mark-incorrect")) $("btn-mark-incorrect").disabled = !canAct;
+  if ($("btn-award-bonus")) $("btn-award-bonus").disabled = !canAct;
+});
+
+on("btn-random-player", "click", () => {
+  if (!isAdmin() || !state.room) return;
+  const aq = state.room.activeQuestion;
+  if (aq?.revealedAnswer) return;
+  const players = getOrderedPlayers();
+  if (players.length === 0) {
+    showToast("No players seated in the room.");
+    return;
+  }
+  const picked = players[Math.floor(Math.random() * players.length)];
+  const select = $("admin-target-player");
+  if (select) {
+    select.value = picked.uid;
+    select.dispatchEvent(new Event("change"));
+  }
+  playTone(740, 0.14, "triangle");
+  showToast(`Randomly selected: ${picked.displayName}!`);
+});
+
+on("btn-award-bonus", "click", async () => {
+  if (!isAdmin() || !state.room || !state.activeRoomId) return;
+  const aq = state.room.activeQuestion;
+  const q = state.room.board?.[aq?.questionId];
+  const targetUid = $("admin-target-player").value;
+  if (!q || !isBonusTile(q) || aq.revealedAnswer || !targetUid || !isSeatedInRoom(state.room, targetUid)) return;
+
+  const bonusPts = getTileBonusPoints(q);
+  const targetPlayer = getOrderedPlayers().find((p) => p.uid === targetUid);
+  const currentScore = Number(state.room.players?.[targetUid]?.score) || 0;
+  const displayName = targetPlayer?.displayName || "Player";
+
+  const updates = {};
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/score`] = currentScore + bonusPts;
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDelta`] = bonusPts;
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDeltaAt`] = Date.now();
+  updates[`rooms/${state.activeRoomId}/board/${q.id}/used`] = true;
+  updates[`rooms/${state.activeRoomId}/activeQuestion/status`] = "revealed";
+  updates[`rooms/${state.activeRoomId}/activeQuestion/revealedAnswer`] = true;
+  updates[`rooms/${state.activeRoomId}/activeQuestion/bonusWinner`] = {
+    uid: targetUid,
+    displayName,
+    points: bonusPts
+  };
+
+  try {
+    await update(ref(db), updates);
+    playTone(660, 0.15, "triangle");
+    setTimeout(() => playTone(880, 0.24, "triangle"), 130);
+    showToast(`FREE SCORE! ${displayName} +${bonusPts} pts!`);
+  } catch (err) {
+    console.error("Award bonus error:", err);
+    showToast(`Failed to award free score (${err.code || err.message}).`);
+  }
 });
 
 on("btn-mark-correct", "click", async () => {
@@ -1294,14 +1755,15 @@ on("btn-mark-correct", "click", async () => {
   const aq = state.room.activeQuestion;
   const q = state.room.board?.[aq?.questionId];
   const targetUid = $("admin-target-player").value;
-  if (!targetUid || !q || !isSeatedInRoom(state.room, targetUid)) return;
+  if (!targetUid || !q || isBonusTile(q) || aq.revealedAnswer || !isSeatedInRoom(state.room, targetUid)) return;
 
+  const pts = Number(q.points) || 0;
   const targetPlayer = getOrderedPlayers().find((p) => p.uid === targetUid);
-  const currentScore = state.room.players?.[targetUid]?.score || 0;
+  const currentScore = Number(state.room.players?.[targetUid]?.score) || 0;
 
   const updates = {};
-  updates[`rooms/${state.activeRoomId}/players/${targetUid}/score`] = currentScore + q.points;
-  updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDelta`] = q.points;
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/score`] = currentScore + pts;
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDelta`] = pts;
   updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDeltaAt`] = Date.now();
   updates[`rooms/${state.activeRoomId}/board/${q.id}/used`] = true;
   updates[`rooms/${state.activeRoomId}/activeQuestion/status`] = "revealed";
@@ -1309,7 +1771,7 @@ on("btn-mark-correct", "click", async () => {
 
   await update(ref(db), updates);
   playTone(660, 0.25, "sine");
-  showToast(`${targetPlayer?.displayName || "Player"} +${q.points} pts!`);
+  showToast(`${targetPlayer?.displayName || "Player"} +${pts} pts!`);
 });
 
 on("btn-mark-incorrect", "click", async () => {
@@ -1317,14 +1779,15 @@ on("btn-mark-incorrect", "click", async () => {
   const aq = state.room.activeQuestion;
   const q = state.room.board?.[aq?.questionId];
   const targetUid = $("admin-target-player").value;
-  if (!targetUid || !q || !isSeatedInRoom(state.room, targetUid)) return;
+  if (!targetUid || !q || isBonusTile(q) || aq.revealedAnswer || !isSeatedInRoom(state.room, targetUid)) return;
 
+  const pts = Number(q.points) || 0;
   const targetPlayer = getOrderedPlayers().find((p) => p.uid === targetUid);
-  const currentScore = state.room.players?.[targetUid]?.score || 0;
+  const currentScore = Number(state.room.players?.[targetUid]?.score) || 0;
 
   const updates = {};
-  updates[`rooms/${state.activeRoomId}/players/${targetUid}/score`] = currentScore - q.points;
-  updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDelta`] = -q.points;
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/score`] = currentScore - pts;
+  updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDelta`] = -pts;
   updates[`rooms/${state.activeRoomId}/players/${targetUid}/lastDeltaAt`] = Date.now();
   updates[`rooms/${state.activeRoomId}/activeQuestion/attemptedPlayers/${targetUid}`] = true;
   updates[`rooms/${state.activeRoomId}/activeQuestion/buzzWinner`] = null;
@@ -1333,7 +1796,7 @@ on("btn-mark-incorrect", "click", async () => {
   $("admin-target-player").value = "";
   await update(ref(db), updates);
   playTone(220, 0.28, "sawtooth");
-  showToast(`${targetPlayer?.displayName || "Player"} -${q.points} pts. Rebound open!`);
+  showToast(`${targetPlayer?.displayName || "Player"} -${pts} pts. Rebound open!`);
 });
 
 on("btn-toggle-hint", "click", async () => {
@@ -1355,10 +1818,12 @@ on("btn-reveal-answer", "click", async () => {
 on("btn-reset-question", "click", async () => {
   if (!isAdmin() || !state.room?.activeQuestion?.questionId) return;
   const qId = state.room.activeQuestion.questionId;
+  const q = state.room.board?.[qId];
   await set(ref(db, `rooms/${state.activeRoomId}/activeQuestion`), {
     questionId: qId,
-    status: "open",
+    status: isBonusTile(q) ? "bonus" : "open",
     buzzWinner: null,
+    bonusWinner: null,
     attemptedPlayers: {},
     showHint: false,
     revealedAnswer: false
@@ -1372,6 +1837,7 @@ on("btn-close-question", "click", async () => {
     questionId: null,
     status: "idle",
     buzzWinner: null,
+    bonusWinner: null,
     attemptedPlayers: {},
     showHint: false,
     revealedAnswer: false
@@ -1387,12 +1853,13 @@ on("btn-next-question", "click", async () => {
     updates[`rooms/${state.activeRoomId}/board/${currentId}/used`] = true;
   }
 
-  const nextQ = Object.values(board).find((q) => !q.used && q.id !== currentId);
+  const nextQ = getSortedBoardQuestions(board).find((q) => !q.used && q.id !== currentId);
   if (nextQ) {
     updates[`rooms/${state.activeRoomId}/activeQuestion`] = {
       questionId: nextQ.id,
-      status: "open",
+      status: isBonusTile(nextQ) ? "bonus" : "open",
       buzzWinner: null,
+      bonusWinner: null,
       attemptedPlayers: {},
       showHint: false,
       revealedAnswer: false
@@ -1403,6 +1870,7 @@ on("btn-next-question", "click", async () => {
       questionId: null,
       status: "idle",
       buzzWinner: null,
+      bonusWinner: null,
       attemptedPlayers: {},
       showHint: false,
       revealedAnswer: false
@@ -1422,7 +1890,7 @@ on("btn-end-game", "click", async () => {
   if (!confirm("End the game and show final results to all players?")) return;
   await update(ref(db, `rooms/${state.activeRoomId}`), {
     status: "finished",
-    activeQuestion: { questionId: null, status: "idle" }
+    activeQuestion: { questionId: null, status: "idle", bonusWinner: null }
   });
 });
 
@@ -1434,6 +1902,7 @@ async function resetEntireGame(goToStatus = "lobby") {
     questionId: null,
     status: "idle",
     buzzWinner: null,
+    bonusWinner: null,
     attemptedPlayers: {},
     showHint: false,
     revealedAnswer: false
@@ -1501,11 +1970,14 @@ function renderResults() {
   });
 }
 
-// ===================== CATEGORY & QUESTION EDITOR MODAL (ADMIN) =====================
+// ===================== CATEGORY, BONUS & QUESTION EDITOR MODAL (ADMIN) =====================
 on("btn-open-editor", "click", () => {
   if (!isAdmin() || !state.room?.board) return;
   loadCategoryInputs();
-  renderEditorList(state.selectedEditorQId);
+  refreshBonusTargetLabels();
+  syncBonusPlacerUI();
+  renderEditorList(state.selectedEditorQId, true);
+  updateBonusSummary();
   $("modal-editor").classList.remove("hidden");
 });
 
@@ -1519,16 +1991,182 @@ function loadCategoryInputs(skipFocused = false) {
   });
 }
 
+function refreshBonusTargetLabels() {
+  const select = $("bonus-target");
+  if (!select) return;
+  const categories = getRoomCategories();
+  categories.forEach((cat, idx) => {
+    const opt = select.querySelector(`option[value="cat-${idx}"]`);
+    if (opt) opt.textContent = `Random in ${cat}`;
+  });
+}
+
+function syncBonusPlacerUI() {
+  const mode = $("bonus-mode")?.value || "exact";
+  $("bonus-exact-wrap")?.classList.toggle("hidden", mode === "random");
+  $("bonus-range-wrap")?.classList.toggle("hidden", mode !== "random");
+}
+
+function syncEditorTileTypeUI() {
+  const isBonus = ($("edit-tile-type")?.value || "normal") === "bonus";
+  $("edit-bonus-fields")?.classList.toggle("hidden", !isBonus);
+  $("edit-normal-fields")?.classList.toggle("hidden", isBonus);
+  if ($("edit-question")) $("edit-question").required = !isBonus;
+  if ($("edit-answer")) $("edit-answer").required = !isBonus;
+}
+
+function updateBonusSummary() {
+  const el = $("bonus-summary");
+  if (!el || !state.room?.board) return;
+  const categories = getRoomCategories();
+  const bonusTiles = getSortedBoardQuestions(state.room.board).filter((q) => isBonusTile(q));
+
+  if (bonusTiles.length === 0) {
+    el.textContent = "No free score tiles placed yet.";
+    return;
+  }
+
+  const parts = bonusTiles.map((q) => {
+    const { col } = parseTileCoords(q.id);
+    const cat = categories[col] || q.category || `Category ${col + 1}`;
+    const vis = isBonusHidden(q) ? "hidden" : "visible";
+    return `${cat} — ${q.points ?? 0} (+${getTileBonusPoints(q)}, ${vis}${q.used ? ", played" : ""})`;
+  });
+  el.textContent = `Free score tiles (${bonusTiles.length}): ${parts.join(" · ")}`;
+}
+
 function refreshOpenEditorMeta() {
   const modal = $("modal-editor");
   if (!isAdmin() || !modal || modal.classList.contains("hidden") || !state.room?.board) return;
   loadCategoryInputs(true);
+  refreshBonusTargetLabels();
   renderEditorList(state.selectedEditorQId, false);
-  const colIdx = Number(String(state.selectedEditorQId || "q_0_0").split("_")[1]) || 0;
+  updateBonusSummary();
+  const colIdx = parseTileCoords(state.selectedEditorQId).col;
   if ($("edit-category")) {
     $("edit-category").value = getRoomCategories()[colIdx] || "";
   }
 }
+
+on("bonus-mode", "change", syncBonusPlacerUI);
+on("edit-tile-type", "change", syncEditorTileTypeUI);
+
+on("btn-roll-points", "click", () => {
+  const rolled = rollRandomScore(
+    $("bonus-min-points")?.value || 100,
+    $("bonus-max-points")?.value || 500,
+    $("bonus-step")?.value || 10
+  );
+  if ($("edit-points")) $("edit-points").value = rolled;
+  showToast(`Rolled ${rolled} pts.`);
+});
+
+function getPlaceBonusCandidates(target, board) {
+  if (target === "selected") {
+    return board[state.selectedEditorQId] ? [state.selectedEditorQId] : [];
+  }
+
+  let pool = [];
+  if (target.startsWith("cat-")) {
+    const col = Number(target.split("-")[1]) || 0;
+    for (let r = 0; r < 5; r++) {
+      const id = `q_${col}_${r}`;
+      if (board[id]) pool.push(id);
+    }
+  } else {
+    pool = getSortedBoardQuestions(board).map((q) => q.id);
+  }
+
+  const unusedNonBonus = pool.filter((id) => !board[id].used && !isBonusTile(board[id]));
+  if (unusedNonBonus.length > 0) return unusedNonBonus;
+
+  const unused = pool.filter((id) => !board[id].used);
+  if (unused.length > 0) return unused;
+
+  return pool;
+}
+
+on("btn-place-bonus", "click", async () => {
+  if (!isAdmin() || !state.activeRoomId || !state.room?.board) return;
+  const board = state.room.board;
+  const target = $("bonus-target")?.value || "random-any";
+  const mode = $("bonus-mode")?.value || "exact";
+  const hideBonus = Boolean($("bonus-hide-board")?.checked);
+
+  const candidates = getPlaceBonusCandidates(target, board);
+  if (candidates.length === 0) {
+    showToast("No tiles available to place a free score.");
+    return;
+  }
+
+  const targetId = target === "selected"
+    ? candidates[0]
+    : candidates[Math.floor(Math.random() * candidates.length)];
+
+  const bonusPoints = mode === "random"
+    ? rollRandomScore($("bonus-min-points")?.value, $("bonus-max-points")?.value, $("bonus-step")?.value)
+    : Math.max(1, parseInt($("bonus-exact-points")?.value, 10) || 300);
+
+  const existing = board[targetId] || {};
+  const bonusMessage = (existing.bonusMessage || "").trim() || DEFAULT_BONUS_MESSAGE;
+
+  try {
+    const updates = {};
+    updates[`rooms/${state.activeRoomId}/board/${targetId}/isBonus`] = true;
+    updates[`rooms/${state.activeRoomId}/board/${targetId}/type`] = "bonus";
+    updates[`rooms/${state.activeRoomId}/board/${targetId}/bonusPoints`] = bonusPoints;
+    updates[`rooms/${state.activeRoomId}/board/${targetId}/hideBonus`] = hideBonus;
+    updates[`rooms/${state.activeRoomId}/board/${targetId}/bonusMessage`] = bonusMessage;
+
+    if (state.room.activeQuestion?.questionId === targetId && !state.room.activeQuestion?.revealedAnswer) {
+      updates[`rooms/${state.activeRoomId}/activeQuestion/status`] = "bonus";
+      updates[`rooms/${state.activeRoomId}/activeQuestion/buzzWinner`] = null;
+    }
+
+    await update(ref(db), updates);
+    state.selectedEditorQId = targetId;
+    renderEditorList(targetId, true);
+    updateBonusSummary();
+
+    const colIdx = parseTileCoords(targetId).col;
+    const catName = getRoomCategories()[colIdx] || existing.category || "Category";
+    showToast(`Free score (+${bonusPoints} pts) placed on ${catName} — ${existing.points ?? 100} (${hideBonus ? "hidden" : "visible"})!`);
+  } catch (err) {
+    console.error("Place bonus error:", err);
+    showToast(`Failed to place free score (${err.code || err.message}).`);
+  }
+});
+
+on("btn-clear-all-bonuses", "click", async () => {
+  if (!isAdmin() || !state.activeRoomId || !state.room?.board) return;
+  const bonusTiles = getSortedBoardQuestions(state.room.board).filter((q) => isBonusTile(q));
+  if (bonusTiles.length === 0) {
+    showToast("No free score tiles to clear.");
+    return;
+  }
+  if (!confirm(`Convert all ${bonusTiles.length} free score tile(s) back to normal questions?`)) return;
+
+  const updates = {};
+  const activeQId = state.room.activeQuestion?.questionId;
+  bonusTiles.forEach((q) => {
+    updates[`rooms/${state.activeRoomId}/board/${q.id}/isBonus`] = false;
+    updates[`rooms/${state.activeRoomId}/board/${q.id}/type`] = "normal";
+    updates[`rooms/${state.activeRoomId}/board/${q.id}/hideBonus`] = false;
+    if (activeQId === q.id && !state.room.activeQuestion?.revealedAnswer) {
+      updates[`rooms/${state.activeRoomId}/activeQuestion/status`] = "open";
+    }
+  });
+
+  try {
+    await update(ref(db), updates);
+    renderEditorList(state.selectedEditorQId, true);
+    updateBonusSummary();
+    showToast("All free score tiles cleared.");
+  } catch (err) {
+    console.error("Clear bonuses error:", err);
+    showToast(`Failed to clear free score tiles (${err.code || err.message}).`);
+  }
+});
 
 on("btn-save-categories", "click", async () => {
   if (!isAdmin() || !state.activeRoomId || !state.room) return;
@@ -1546,6 +2184,8 @@ on("btn-save-categories", "click", async () => {
 
   try {
     await update(ref(db), updates);
+    refreshBonusTargetLabels();
+    updateBonusSummary();
     showToast("Categories updated!");
   } catch (err) {
     console.error("Save categories error:", err);
@@ -1566,10 +2206,13 @@ function renderEditorList(selectedId = "q_0_0", loadForm = true) {
       const id = `q_${cIdx}_${rIdx}`;
       const q = board[id];
       if (!q) return;
+      const bonus = isBonusTile(q);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `editor-item ${id === state.selectedEditorQId ? "active" : ""}`;
-      btn.textContent = `${cat} — ${q.points ?? pts}`;
+      btn.className = `editor-item ${id === state.selectedEditorQId ? "active" : ""} ${bonus ? "bonus-item" : ""}`;
+      btn.textContent = bonus
+        ? `★ ${cat} — ${q.points ?? pts} (FREE +${getTileBonusPoints(q)}${isBonusHidden(q) ? ", hidden" : ""})`
+        : `${cat} — ${q.points ?? pts}`;
       btn.addEventListener("click", () => {
         state.selectedEditorQId = id;
         renderEditorList(id, true);
@@ -1584,40 +2227,160 @@ function renderEditorList(selectedId = "q_0_0", loadForm = true) {
 }
 
 function loadQuestionIntoForm(q) {
-  const colIdx = Number(String(q.id || "q_0_0").split("_")[1]) || 0;
+  const colIdx = parseTileCoords(q.id).col;
+  const bonus = isBonusTile(q);
+
   $("edit-q-id").value = q.id;
   $("edit-category").value = getRoomCategories()[colIdx] || q.category || "";
+  if ($("edit-tile-type")) $("edit-tile-type").value = bonus ? "bonus" : "normal";
   $("edit-points").value = q.points ?? 100;
   $("edit-difficulty").value = q.difficulty || "Easy";
+
+  if ($("edit-bonus-points")) $("edit-bonus-points").value = getTileBonusPoints(q);
+  if ($("edit-bonus-hide")) $("edit-bonus-hide").checked = isBonusHidden(q);
+  if ($("edit-bonus-message")) $("edit-bonus-message").value = q.bonusMessage || "";
+
   $("edit-question").value = q.question || "";
   $("edit-answer").value = q.answer || "";
   $("edit-hint").value = q.hint || "";
-  $("edit-image").value = q.imageUrl || "";
+
+  const imgVal = q.imageUrl || "";
+  $("edit-image").value = imgVal;
+  if ($("edit-image-file")) $("edit-image-file").value = "";
+
+  syncEditorTileTypeUI();
+  updateEditorImagePreview(imgVal);
 }
 
 on("editor-form", "submit", async (e) => {
   e.preventDefault();
   if (!isAdmin() || !state.activeRoomId) return;
   const id = $("edit-q-id").value;
-  const colIdx = Number(String(id || "q_0_0").split("_")[1]) || 0;
+  const colIdx = parseTileCoords(id).col;
   const catName = getRoomCategories()[colIdx];
-  const points = Math.max(10, parseInt($("edit-points").value, 10) || 100);
+  const isBonus = ($("edit-tile-type")?.value || "normal") === "bonus";
+  const points = Math.max(1, parseInt($("edit-points").value, 10) || 100);
+  const rawImg = $("edit-image").value.trim();
+  const imageUrl = normalizeImageUrl(rawImg);
+
+  if (imageUrl !== rawImg) {
+    $("edit-image").value = imageUrl;
+  }
+
+  const payload = {
+    category: catName,
+    points,
+    difficulty: $("edit-difficulty").value,
+    isBonus,
+    type: isBonus ? "bonus" : "normal",
+    imageUrl
+  };
+
+  if (isBonus) {
+    payload.bonusPoints = Math.max(1, parseInt($("edit-bonus-points")?.value, 10) || 300);
+    payload.hideBonus = Boolean($("edit-bonus-hide")?.checked);
+    payload.bonusMessage = ($("edit-bonus-message")?.value || "").trim() || DEFAULT_BONUS_MESSAGE;
+  } else {
+    payload.hideBonus = false;
+    payload.question = $("edit-question").value.trim();
+    payload.answer = $("edit-answer").value.trim();
+    payload.hint = $("edit-hint").value.trim();
+  }
 
   try {
-    await update(ref(db, `rooms/${state.activeRoomId}/board/${id}`), {
-      category: catName,
-      points,
-      difficulty: $("edit-difficulty").value,
-      question: $("edit-question").value.trim(),
-      answer: $("edit-answer").value.trim(),
-      hint: $("edit-hint").value.trim(),
-      imageUrl: $("edit-image").value.trim()
-    });
-    showToast("Question saved!");
+    await update(ref(db, `rooms/${state.activeRoomId}/board/${id}`), payload);
+
+    // Keep activeQuestion status aligned if admin toggled the currently open tile
+    if (state.room?.activeQuestion?.questionId === id && !state.room?.activeQuestion?.revealedAnswer) {
+      await update(ref(db, `rooms/${state.activeRoomId}/activeQuestion`), {
+        status: isBonus ? "bonus" : "open",
+        ...(isBonus ? { buzzWinner: null } : {})
+      });
+    }
+
+    updateBonusSummary();
+    showToast(isBonus ? "Free score tile saved!" : "Question saved!");
   } catch (err) {
-    console.error("Save question error:", err);
-    showToast(`Failed to save question (${err.code || err.message}).`);
+    console.error("Save tile error:", err);
+    showToast(`Failed to save tile (${err.code || err.message}).`);
   }
+});
+
+// Universal Image Editor Controls
+on("edit-image", "input", () => {
+  clearTimeout(imagePreviewTimer);
+  imagePreviewTimer = setTimeout(() => {
+    updateEditorImagePreview($("edit-image")?.value || "");
+  }, 260);
+});
+
+on("edit-image", "change", () => {
+  clearTimeout(imagePreviewTimer);
+  updateEditorImagePreview($("edit-image")?.value || "");
+});
+
+on("edit-image-file", "change", async (e) => {
+  const file = e.target.files?.[0];
+  if (file) await handleImageFile(file);
+});
+
+on("btn-clear-image", "click", () => {
+  clearTimeout(imagePreviewTimer);
+  if ($("edit-image")) $("edit-image").value = "";
+  if ($("edit-image-file")) $("edit-image-file").value = "";
+  updateEditorImagePreview("");
+});
+
+const dropzone = $("edit-image-dropzone");
+if (dropzone) {
+  ["dragenter", "dragover"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.add("drag-active");
+    });
+  });
+
+  dropzone.addEventListener("dragleave", (e) => {
+    if (!dropzone.contains(e.relatedTarget)) {
+      dropzone.classList.remove("drag-active");
+    }
+  });
+
+  dropzone.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dropzone.classList.remove("drag-active");
+
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      await handleImageFile(file);
+      return;
+    }
+
+    const droppedText = (
+      e.dataTransfer?.getData("text/uri-list") ||
+      e.dataTransfer?.getData("text/plain") ||
+      ""
+    ).trim();
+
+    if (droppedText) {
+      const normalized = normalizeImageUrl(droppedText);
+      if ($("edit-image")) $("edit-image").value = normalized;
+      updateEditorImagePreview(normalized);
+    }
+  });
+}
+
+on("modal-editor", "paste", async (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const imageItem = items.find((item) => item.kind === "file" && item.type.startsWith("image/"));
+  if (!imageItem) return;
+
+  const file = imageItem.getAsFile();
+  if (!file) return;
+  e.preventDefault();
+  await handleImageFile(file);
 });
 
 // ===================== ROOM MANAGER MODAL (ADMIN & PLAYERS) =====================
@@ -1651,6 +2414,7 @@ async function createRoomInDb(code, name, makeActive = true) {
       questionId: null,
       status: "idle",
       buzzWinner: null,
+      bonusWinner: null,
       attemptedPlayers: {},
       showHint: false,
       revealedAnswer: false
@@ -1762,14 +2526,6 @@ document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     $(btn.dataset.closeModal)?.classList.add("hidden");
   });
 });
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 // ===================== CUSTOM BUZZ TIMER =====================
 function stopBuzzTimer() {
