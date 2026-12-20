@@ -196,6 +196,7 @@
 
           <div class="question-body">
             <img id="q-image" class="q-image hidden" alt="Question clue visual" />
+            <p id="q-image-fallback" class="q-image-fallback hidden"></p>
             <p id="q-text" class="q-text"></p>
             <p id="q-hint" class="q-hint hidden"></p>
           </div>
@@ -224,23 +225,33 @@
 
           <!-- Admin Question Controls -->
           <div id="admin-question-controls" class="admin-question-controls admin-only hidden">
-            <div class="admin-answer-preview">
+            <div id="admin-answer-preview" class="admin-answer-preview">
               <strong>Admin Answer Key:</strong> <span id="admin-answer-key"></span>
             </div>
 
             <div class="form-group" style="margin-bottom: 0;">
-              <label for="admin-target-player">Select Player to Judge (auto-selects first buzzer)</label>
+              <label for="admin-target-player">Select Player (auto-selects first buzzer)</label>
               <select id="admin-target-player">
                 <option value="">-- Choose a player --</option>
               </select>
             </div>
 
             <div class="admin-btn-row">
-              <button type="button" id="btn-mark-correct" class="btn btn-success" disabled>Mark Correct (+)</button>
-              <button type="button" id="btn-mark-incorrect" class="btn btn-danger" disabled>Mark Incorrect (-)</button>
-              <button type="button" id="btn-toggle-hint" class="btn btn-secondary">Show Hint</button>
-              <button type="button" id="btn-reveal-answer" class="btn btn-gold">Reveal Answer</button>
-              <button type="button" id="btn-reset-question" class="btn btn-warning">Reset Question</button>
+              <!-- Free Score Controls -->
+              <span id="admin-bonus-actions" class="admin-inline-group hidden">
+                <button type="button" id="btn-random-player" class="btn btn-secondary">🎲 Random Player</button>
+                <button type="button" id="btn-award-bonus" class="btn btn-gold" disabled>Award Free Score (+)</button>
+              </span>
+
+              <!-- Standard Question Controls -->
+              <span id="admin-normal-btn-group" class="admin-inline-group">
+                <button type="button" id="btn-mark-correct" class="btn btn-success" disabled>Mark Correct (+)</button>
+                <button type="button" id="btn-mark-incorrect" class="btn btn-danger" disabled>Mark Incorrect (-)</button>
+                <button type="button" id="btn-toggle-hint" class="btn btn-secondary">Show Hint</button>
+                <button type="button" id="btn-reveal-answer" class="btn btn-gold">Reveal Answer</button>
+                <button type="button" id="btn-reset-question" class="btn btn-warning">Reset Question</button>
+              </span>
+
               <button type="button" id="btn-close-question" class="btn btn-ghost">Back to Board</button>
               <button type="button" id="btn-next-question" class="btn btn-primary">Next Question</button>
             </div>
@@ -288,7 +299,7 @@
   <div id="modal-editor" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-editor-title">
     <div class="modal-content modal-lg">
       <div class="modal-header">
-        <h3 id="modal-editor-title">Edit Categories &amp; Questions</h3>
+        <h3 id="modal-editor-title">Edit Categories, Free Scores &amp; Questions</h3>
         <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-editor">Close</button>
       </div>
 
@@ -322,6 +333,61 @@
         </div>
       </div>
 
+      <!-- Free Score / Random Bonus Tile Placer -->
+      <div class="editor-bonus-box">
+        <div class="editor-categories-head">
+          <h4>Place Free Score / Random Bonus Tile</h4>
+          <div class="bonus-head-actions">
+            <label class="inline-check">
+              <input type="checkbox" id="bonus-hide-board" checked />
+              <span>Hide from players on board</span>
+            </label>
+            <button type="button" id="btn-clear-all-bonuses" class="btn btn-ghost btn-xs">Clear All</button>
+            <button type="button" id="btn-place-bonus" class="btn btn-gold btn-sm">Place Free Score</button>
+          </div>
+        </div>
+        <div class="editor-bonus-grid">
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="bonus-target">Where to Place</label>
+            <select id="bonus-target">
+              <option value="random-any">Random Tile (Any Category)</option>
+              <option value="cat-0">Random in Category 1</option>
+              <option value="cat-1">Random in Category 2</option>
+              <option value="cat-2">Random in Category 3</option>
+              <option value="cat-3">Random in Category 4</option>
+              <option value="cat-4">Random in Category 5</option>
+              <option value="selected">Currently Selected Tile</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="bonus-mode">Score Mode</label>
+            <select id="bonus-mode">
+              <option value="exact">Certain Number (Exact)</option>
+              <option value="random">Random Range (Min–Max)</option>
+            </select>
+          </div>
+          <div id="bonus-exact-wrap" class="form-group" style="margin-bottom: 0;">
+            <label for="bonus-exact-points">Free Score Points</label>
+            <input type="number" id="bonus-exact-points" min="1" step="1" value="300" />
+          </div>
+          <div id="bonus-range-wrap" class="bonus-range-grid hidden">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="bonus-min-points">Min</label>
+              <input type="number" id="bonus-min-points" min="1" step="1" value="100" />
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="bonus-max-points">Max</label>
+              <input type="number" id="bonus-max-points" min="1" step="1" value="500" />
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="bonus-step">Step (1=any)</label>
+              <input type="number" id="bonus-step" min="1" step="1" value="10" />
+            </div>
+          </div>
+        </div>
+        <p id="bonus-summary" class="bonus-summary muted"></p>
+      </div>
+
       <div class="editor-layout">
         <div id="editor-list" class="editor-list"></div>
         <form id="editor-form">
@@ -332,8 +398,18 @@
               <input type="text" id="edit-category" readonly />
             </div>
             <div class="form-group">
+              <label for="edit-tile-type">Tile Type</label>
+              <select id="edit-tile-type">
+                <option value="normal">Normal Question</option>
+                <option value="bonus">Free Score (Bonus Tile)</option>
+              </select>
+            </div>
+            <div class="form-group">
               <label for="edit-points">Points</label>
-              <input type="number" id="edit-points" min="10" step="10" required />
+              <div class="input-with-btn">
+                <input type="number" id="edit-points" min="1" step="1" required />
+                <button type="button" id="btn-roll-points" class="btn btn-secondary btn-sm" title="Pick a random score">🎲</button>
+              </div>
             </div>
             <div class="form-group">
               <label for="edit-difficulty">Difficulty</label>
@@ -346,23 +422,60 @@
               </select>
             </div>
           </div>
-          <div class="form-group">
-            <label for="edit-question">Question</label>
-            <textarea id="edit-question" rows="3" required></textarea>
+
+          <!-- Per-tile Free Score Fields -->
+          <div id="edit-bonus-fields" class="edit-bonus-fields hidden">
+            <div class="form-row">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="edit-bonus-points">Free Score Value (+pts)</label>
+                <input type="number" id="edit-bonus-points" min="1" step="1" value="300" />
+              </div>
+              <div class="form-group" style="margin-bottom: 0; justify-content: flex-end;">
+                <label class="inline-check">
+                  <input type="checkbox" id="edit-bonus-hide" checked />
+                  <span>Hide bonus on board</span>
+                </label>
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0; margin-top: 0.65rem;">
+              <label for="edit-bonus-message">Bonus Message (optional)</label>
+              <input type="text" id="edit-bonus-message" placeholder="FREE SCORE! Bonus points awarded — no question needed!" />
+            </div>
           </div>
-          <div class="form-group">
-            <label for="edit-answer">Answer</label>
-            <input type="text" id="edit-answer" required />
+
+          <!-- Standard Question Fields -->
+          <div id="edit-normal-fields">
+            <div class="form-group">
+              <label for="edit-question">Question</label>
+              <textarea id="edit-question" rows="3" required></textarea>
+            </div>
+            <div class="form-group">
+              <label for="edit-answer">Answer</label>
+              <input type="text" id="edit-answer" required />
+            </div>
+            <div class="form-group">
+              <label for="edit-hint">Hint (optional)</label>
+              <input type="text" id="edit-hint" />
+            </div>
           </div>
-          <div class="form-group">
-            <label for="edit-hint">Hint (optional)</label>
-            <input type="text" id="edit-hint" />
+
+          <!-- Universal Image Loader (URL / Website / Local Upload / Paste / Drop) -->
+          <div id="edit-image-dropzone" class="editor-image-box">
+            <label for="edit-image">Image (any HTTPS/HTTP URL, Drive/Dropbox/GitHub/Wiki/Imgur link, local relative path, Upload, or Ctrl+V paste)</label>
+            <input type="text" id="edit-image" placeholder="Paste URL, ./images/pikachu.png, or data:image/... — or upload below" />
+            <div class="image-tools-row">
+              <label class="btn btn-secondary btn-sm file-btn">
+                Upload Local Image
+                <input type="file" id="edit-image-file" accept="image/*" hidden />
+              </label>
+              <button type="button" id="btn-clear-image" class="btn btn-ghost btn-sm">Clear Image</button>
+              <span class="muted" style="font-size: 0.76rem;">Tip: drag &amp; drop or Ctrl+V a copied image here</span>
+            </div>
+            <p id="editor-image-status" class="editor-image-status hidden"></p>
+            <img id="editor-image-preview" class="editor-image-preview hidden" alt="Question image preview" />
           </div>
-          <div class="form-group">
-            <label for="edit-image">Image URL (optional)</label>
-            <input type="url" id="edit-image" placeholder="https://..." />
-          </div>
-          <button type="submit" class="btn btn-primary btn-block">Save Question</button>
+
+          <button type="submit" class="btn btn-primary btn-block">Save Tile</button>
         </form>
       </div>
     </div>
